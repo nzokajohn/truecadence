@@ -82,6 +82,14 @@ Command line:
 .venv/bin/python -m truecadence --help
 ```
 
+**Rebuild a stretch by hand.** If part of a clip jumps or breaks and isn't caught automatically, give its in and out
+frame: both are kept and every frame between them is made new by RIFE, moving smoothly from one to the other. Several
+ranges are fine (source frame numbers, e.g. from your editor):
+
+```
+.venv/bin/python -m truecadence clip.mp4 --rebuild 120-135,300-310
+```
+
 Results go next to the original as `clip_truecadence.mp4` (or into `--out` / the chosen folder). Nothing is ever
 overwritten.
 

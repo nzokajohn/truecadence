@@ -24,7 +24,8 @@ def median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
-def compute_timing(a, sensitivity=1.0) -> Timing:
+def compute_timing(a, sensitivity=1.0, rebuild=()) -> Timing:
+    """rebuild: (in, out) source frame pairs: both kept, every frame between them made new."""
     sens = min(2.0, max(0.5, sensitivity))
     n = a.count
     t = Timing(times=[float(i) for i in range(n)])
@@ -242,6 +243,14 @@ def compute_timing(a, sensitivity=1.0) -> Timing:
             end = real[i + 1] if i < m else e
             for k in range(real[i] + 1, end):
                 t.times[k] = time
+    for lo, hi in rebuild:
+        if 0 <= lo and hi < n and hi - lo > 1 and t.times[hi] > t.times[lo]:
+            for k in range(lo + 1, hi):
+                t.times[k] = t.times[lo]
+                if k in t.retimed:
+                    t.retimed.remove(k)
+                if k not in t.duplicates:
+                    t.duplicates.append(k)
     t.duplicates.sort()
     return t
 
@@ -397,6 +406,9 @@ def self_test():
     v.ratio = [math.nan] + [(ct[i] - ct[i - 1]) / (ct[i + 1] - ct[i - 1]) for i in range(1, n - 1)] + [math.nan]
     tv = compute_timing(v)
     assert abs(tv.times[20] - 20.4) < 0.1 and all(i == 20 or abs(tv.times[i] - i) < 0.1 for i in range(n))
+    rb = compute_timing(v, rebuild=[(10, 15)])  # in/out kept, 11-14 made new between them
+    plan = make_plan(rb, 1.0)
+    assert all(k in rb.duplicates for k in range(11, 15)) and not any(op[0] == "copy" and 11 <= op[1] <= 14 for op in plan)
     print("timing self-test ok")
 
 

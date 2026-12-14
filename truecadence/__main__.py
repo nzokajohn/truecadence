@@ -20,6 +20,8 @@ def main():
     p.add_argument("--out", type=Path, help="folder for the results (default: next to each original)")
     p.add_argument("-o", "--output", type=Path, help="exact output file (one clip only)")
     p.add_argument("--sensitivity", type=float, default=1.0, help="0.5-2: higher finds smaller timing faults")
+    p.add_argument("--rebuild", default="", help="e.g. 120-135,300-310: keep frames 120 and 135, make every frame "
+                                                  "between them new (for a jump or broken stretch; source frame numbers)")
     p.add_argument("--markers", type=Path, help="write review markers (JSON) here (one clip only)")
     p.add_argument("--progress", action="store_true", help="print progress lines (used by the Resolve script)")
     p.add_argument("--log", type=Path, help="write all output to this file (window apps have no console)")
@@ -40,7 +42,13 @@ def main():
         p.error("--fps must be between 1 and 240")
     if (a.output or a.markers) and len(a.clips) != 1:
         p.error("-o and --markers take one clip")
-    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output)
+    rebuild = []
+    for r in filter(None, a.rebuild.split(",")):
+        lo, _, hi = r.partition("-")
+        if not (lo.isdigit() and hi.isdigit() and int(hi) > int(lo) + 1):
+            p.error(f"--rebuild: '{r}' is not in-out with at least one frame between, e.g. 120-135")
+        rebuild.append((int(lo), int(hi)))
+    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild))
     prog = lambda stage, f: None
     if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
         print(f"PID:{os.getpid()}", flush=True)
