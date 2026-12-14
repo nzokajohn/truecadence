@@ -3,8 +3,8 @@
 No model file is part of this repository. Each one is downloaded from its author's own release on first use,
 checked against the SHA-256 below, and kept in the models folder:
   - running from source: ./models next to the scripts
-  - packaged app: ~/Library/Application Support/Steadyframe/models (macOS), %LOCALAPPDATA%/Steadyframe/models (Windows)
-  - or wherever STEADYFRAME_MODELS points.
+  - packaged app: ~/Library/Application Support/TrueCadence/models (macOS), %LOCALAPPDATA%/TrueCadence/models (Windows)
+  - or wherever TRUECADENCE_MODELS points.
 """
 import hashlib
 import io
@@ -57,15 +57,15 @@ NEEDED = {"interpolate": ["rife"], "span": ["span2", "span4"], "nomos": ["nomos4
 def app_dir() -> Path:
     """Per-user folder for the packaged app."""
     if sys.platform == "win32":
-        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Steadyframe"
+        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) / "TrueCadence"
     if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/Steadyframe"
-    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "steadyframe"
+        return Path.home() / "Library/Application Support/TrueCadence"
+    return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "truecadence"
 
 
 def models_dir() -> Path:
-    if os.environ.get("STEADYFRAME_MODELS"):
-        d = Path(os.environ["STEADYFRAME_MODELS"])
+    if os.environ.get("TRUECADENCE_MODELS"):
+        d = Path(os.environ["TRUECADENCE_MODELS"])
     elif getattr(sys, "frozen", False):
         d = app_dir() / "models"
     else:
@@ -92,7 +92,7 @@ def download(key: str, progress=lambda done, total: None) -> Path:
     dest = path(key)
     if dest.exists():
         return dest
-    req = urllib.request.Request(m.url, headers={"User-Agent": "steadyframe-model-fetch"})
+    req = urllib.request.Request(m.url, headers={"User-Agent": "truecadence-model-fetch"})
     buf = io.BytesIO()
     with urllib.request.urlopen(req, timeout=60) as r:
         total = int(r.headers.get("Content-Length") or 0) or int(m.size_mb * 1e6)

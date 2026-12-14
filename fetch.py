@@ -1,4 +1,4 @@
-"""Set up Steadyframe after cloning: a private Python environment (.venv), its packages, FFmpeg and the AI models.
+"""Set up TrueCadence after cloning: a private Python environment (.venv), its packages, FFmpeg and the AI models.
 
     python fetch.py              everything
     python fetch.py --no-models  packages only (models then download on first use)
@@ -46,12 +46,12 @@ def main():
     run(PY, "-m", "pip", "install", "torch", *torch_index(a.cuda))
     run(PY, "-m", "pip", "install", "-r", ROOT / "requirements.txt")
     # FFmpeg: use the one on PATH if there is one, else fetch a static build now (not on first render).
-    run(PY, "-c", "from steadyframe.models import ffmpeg_paths; print('ffmpeg:', ffmpeg_paths()[0])")
+    run(PY, "-c", "from truecadence.models import ffmpeg_paths; print('ffmpeg:', ffmpeg_paths()[0])")
     if not a.no_models:
-        run(PY, "-c", "from steadyframe import models; models.download_all(); print('models:', models.models_dir())")
-    run(PY, "-m", "steadyframe", "--selftest")
+        run(PY, "-c", "from truecadence import models; models.download_all(); print('models:', models.models_dir())")
+    run(PY, "-m", "truecadence", "--selftest")
     print(f"\nDone. Start the app with:\n  {PY.relative_to(ROOT)} run_gui.py\n"
-          f"or from the command line:\n  {PY.relative_to(ROOT)} -m steadyframe clip.mp4 --fps 50")
+          f"or from the command line:\n  {PY.relative_to(ROOT)} -m truecadence clip.mp4 --fps 50")
 
 
 if __name__ == "__main__":

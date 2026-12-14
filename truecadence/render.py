@@ -33,8 +33,9 @@ class Settings:
     upscale: int = 1               # 1 off, 2 or 4
     upscaler: str = "span"         # span | nomos
     codec: str = "hevc"            # h264 | hevc | prores
-    folder: Path | None = None     # None = next to the original, with a _steadyframe suffix
+    folder: Path | None = None     # None = next to the original, with a _truecadence suffix
     sensitivity: float = 1.0
+    output: Path | None = None     # exact output file (overrides folder / automatic name)
 
     def ratio(self, info):
         return (self.out_fps / info.fps if self.out_fps else 1.0) * max(1, self.slow)
@@ -144,8 +145,9 @@ class Result:
     seconds: float
 
 
-def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel=lambda: False) -> Result:
-    """Analyse, plan and render one clip. progress(stage, 0..1) with stage 'analyse' or 'render'."""
+def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel=lambda: False, markers=None) -> Result:
+    """Analyse, plan and render one clip. progress(stage, 0..1) with stage 'analyse' or 'render'.
+    markers: path for a JSON list of review markers (output frame numbers), as the macOS app writes them."""
     models.download_all(s.needed_models(), log)
     info = probe(path)
     log(f"{info.path.name}: {info.width}x{info.height} · {info.fps:.3f} fps · {info.color_label}")
@@ -156,6 +158,8 @@ def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel
         f"{len(timing.retimed)} retimed · {len(timing.glitches)} glitches")
     ops = make_plan(timing, s.ratio(info))
     out = render(info, ops, s, lambda p: progress("render", p), cancel)
+    if markers:
+        write_markers(markers, timing, s.ratio(info), len(ops))
     mixes = sum(op[0] == "mix" for op in ops)
     log(f"  -> {out} ({len(ops)} frames, {mixes} new) in {time.time() - t0:.0f} s")
     return Result(out, len(ops), mixes, time.time() - t0)
@@ -168,7 +172,7 @@ def render(info: ClipInfo, ops, s: Settings, progress, cancel) -> Path:
     ow, oh = info.width * s.upscale, info.height * s.upscale
     enc_fps = s.out_fps or info.fps
     tempo = enc_fps / (info.fps * s.ratio(info))
-    out = suggested_output(info, s.codec, s.folder)
+    out = Path(s.output) if s.output else suggested_output(info, s.codec, s.folder)
     w = Writer(info, out, ow, oh, enc_fps, len(ops), s.codec, tempo)
     dec = float_frames(info)
     frames, next_src, ok = {}, 0, False
@@ -207,3 +211,28 @@ def render(info: ClipInfo, ops, s: Settings, progress, cancel) -> Path:
             out.unlink(missing_ok=True)
     progress(1.0)
     return out
+
+
+def write_markers(path, timing, ratio, frames):
+    """{"markers": [{"frame", "duration", "kind", "note"}]}: green 'repaired' runs, blue 'cut', cyan 'seam'."""
+    import json
+
+    def at(src):
+        return min(frames - 1, max(0, round(timing.times[src] * ratio)))
+    marks = []
+    fixed = sorted(set(timing.duplicates) | set(timing.glitches))
+    i = 0
+    while i < len(fixed):  # neighbouring repairs become one marker
+        j = i
+        while j + 1 < len(fixed) and fixed[j + 1] - fixed[j] <= 2:
+            j += 1
+        a, b = at(fixed[i]), at(fixed[j])
+        n = j - i + 1
+        marks.append({"frame": a, "duration": max(1, b - a + 1), "kind": "repaired",
+                      "note": f"{n} repeated or broken frame{'s' if n > 1 else ''} replaced with new in-betweens"})
+        i = j + 1
+    marks += [{"frame": at(c), "duration": 1, "kind": "cut", "note": "Cut: frames are never blended across it"}
+              for c in timing.cuts]
+    marks += [{"frame": at(c), "duration": 1, "kind": "seam",
+               "note": "Extension seam: the picture jumps ahead here; spread over about 1 s"} for c in timing.seams]
+    Path(path).write_text(json.dumps({"markers": sorted(marks, key=lambda m: m["frame"])}))

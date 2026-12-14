@@ -1,0 +1,59 @@
+"""Command line: python -m truecadence clip.mp4 [--fps 50] [--upscale 2 --upscaler span|nomos] [--codec hevc]"""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from .media import CODECS
+from .render import Settings, process
+
+
+def main():
+    p = argparse.ArgumentParser(prog="truecadence", description="Fix repeated and mistimed frames, convert frame rate, "
+                                                                 "optionally AI-upscale.")
+    p.add_argument("clips", nargs="*", type=Path)
+    p.add_argument("--fps", type=float, help="output frame rate (any value 1-240); default: keep the source rate")
+    p.add_argument("--slow", type=int, choices=[1, 2, 4], default=1, help="slow motion: 2 = half speed, 4 = quarter")
+    p.add_argument("--upscale", type=int, choices=[1, 2, 4], default=1)
+    p.add_argument("--upscaler", choices=["span", "nomos"], default="span")
+    p.add_argument("--codec", choices=list(CODECS), default="hevc")
+    p.add_argument("--out", type=Path, help="folder for the results (default: next to each original)")
+    p.add_argument("-o", "--output", type=Path, help="exact output file (one clip only)")
+    p.add_argument("--sensitivity", type=float, default=1.0, help="0.5-2: higher finds smaller timing faults")
+    p.add_argument("--markers", type=Path, help="write review markers (JSON) here (one clip only)")
+    p.add_argument("--progress", action="store_true", help="print progress lines (used by the Resolve script)")
+    p.add_argument("--log", type=Path, help="write all output to this file (window apps have no console)")
+    p.add_argument("--install-resolve", action="store_true", help="install the DaVinci Resolve script and exit")
+    p.add_argument("--selftest", action="store_true", help="run the built-in checks and exit")
+    a = p.parse_args()
+    if a.log:
+        sys.stdout = sys.stderr = open(a.log, "a", buffering=1, encoding="utf-8")
+    if a.selftest:
+        from .timing import self_test
+        self_test()
+        return
+    if a.install_resolve:
+        from .resolve import install
+        print(f"Installed {install()}\nIn Resolve: Workspace > Scripts > TrueCadence (restart Resolve if it was open).")
+        return
+    if a.fps is not None and not 1 <= a.fps <= 240:
+        p.error("--fps must be between 1 and 240")
+    if (a.output or a.markers) and len(a.clips) != 1:
+        p.error("-o and --markers take one clip")
+    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output)
+    prog = lambda stage, f: None
+    if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
+        print(f"PID:{os.getpid()}", flush=True)
+        last = [None]
+
+        def prog(stage, f):
+            line = f"{'analyzing' if stage == 'analyse' else 'rendering'} {int(f * 100)}%"
+            if line != last[0]:
+                print(line, flush=True)
+                last[0] = line
+    for c in a.clips:
+        process(c, s, prog, markers=a.markers)
+
+
+if __name__ == "__main__":
+    main()

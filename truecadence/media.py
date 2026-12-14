@@ -172,7 +172,7 @@ class Writer:
                     t /= 0.5
                 chain.append(f"atempo={t}")
                 audio = ["-map", "1:a:0", "-map", "1:a:0", "-filter:a:0", ",".join(chain), "-c:a:0", "aac", "-b:a:0", "256k",
-                         "-c:a:1"] + keep + ["-metadata:s:a:0", "title=Steadyframe (stretched, pitch kept)",
+                         "-c:a:1"] + keep + ["-metadata:s:a:0", "title=TrueCadence (stretched, pitch kept)",
                                              "-metadata:s:a:1", "title=Original (not stretched)",
                                              "-disposition:a:0", "default", "-disposition:a:1", "0"]
             audio += ["-t", str(frames / enc_fps)]  # sound never runs past the picture
@@ -206,9 +206,9 @@ class Writer:
 
 
 def suggested_output(info: ClipInfo, codec: str, folder: Path | None = None) -> Path:
-    """clip.mp4 -> clip_steadyframe.mp4 next to it (or clip.mp4 in `folder`); _2, _3 ... so nothing is overwritten."""
+    """clip.mp4 -> clip_truecadence.mp4 next to it (or clip.mp4 in `folder`); _2, _3 ... so nothing is overwritten."""
     ext = CODECS[codec][1]
-    base = info.path.stem + ("" if folder else "_steadyframe")
+    base = info.path.stem + ("" if folder else "_truecadence")
     d = Path(folder) if folder else info.path.parent
     out, n = d / f"{base}.{ext}", 2
     while out.exists() or out.resolve() == info.path.resolve():

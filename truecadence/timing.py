@@ -73,8 +73,13 @@ def compute_timing(a, sensitivity=1.0) -> Timing:
         if e - s < 4:
             continue
 
+        # Shot's noise floor (10th percentile change): a small subject moving on a still background changes little,
+        # but still far more than the floor, so it isn't taken for a repeat.
+        shot = sorted(diff[s + 1:e])
+        floor = 4 * max(shot[len(shot) // 10], 0.02)
+
         def is_dup(k):
-            return diff[k] < 0.6 or (step[k] < 0.03 and diff[k] < 3)
+            return diff[k] < floor and (diff[k] < 0.6 or (step[k] < 0.03 and diff[k] < 3))
         if s == 0:
             k = 1
             while k < e and is_dup(k):
@@ -114,7 +119,7 @@ def compute_timing(a, sensitivity=1.0) -> Timing:
             if len(near) < 4:
                 return False
             med = near[len(near) // 2]
-            return med >= 1.0 and diff[k] < 0.2 * sens * med
+            return med >= min(1.0, floor) and diff[k] < 0.2 * sens * med
 
         real = [s]
         glitch_set = set(t.glitches)
@@ -341,7 +346,7 @@ def make_plan(timing: Timing, ratio: float):
 
 
 def self_test():
-    """Same checks as the macOS app's selftest (timing part). Run: python -m steadyframe.timing"""
+    """Same checks as the macOS app's selftest (timing part). Run: python -m truecadence.timing"""
     from types import SimpleNamespace as NS
 
     def clip(steps, hist=None, res=0.2, dmul=3):

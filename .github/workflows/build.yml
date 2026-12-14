@@ -27,11 +27,11 @@ jobs:
       - run: python package.py
       - name: Zip (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/Steadyframe.app Steadyframe-macOS.zip
+        run: ditto -c -k --keepParent dist/TrueCadence.app TrueCadence-macOS.zip
       - name: Zip (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/Steadyframe -DestinationPath Steadyframe-Windows.zip
+        run: Compress-Archive -Path dist/TrueCadence -DestinationPath TrueCadence-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Steadyframe-${{ runner.os }}
-          path: Steadyframe-*.zip
+          name: TrueCadence-${{ runner.os }}
+          path: TrueCadence-*.zip

@@ -1,13 +1,13 @@
-"""Steadyframe window: add clips, pick frame rate / upscale / format, render. Models download on first use."""
+"""TrueCadence window: add clips, pick frame rate / upscale / format, render. Models download on first use."""
 import queue
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from steadyframe import models
-from steadyframe.media import CODECS
-from steadyframe.render import Settings, device, process
+from truecadence import models
+from truecadence.media import CODECS
+from truecadence.render import Settings, device, process
 
 RATES = ["Same as source", "24", "25", "30", "48", "50", "60", "Custom…"]
 UPSCALERS = {"SPAN": "span", "Nomos2": "nomos"}
@@ -15,13 +15,15 @@ UPSCALER_NOTES = {
     "span": "SPAN: fast. Works at 2× and 4×.",
     "nomos": "Nomos2: slower than SPAN. Works at 4× (2× is made from 4×).",
 }
+SENS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+SENS_LABELS = ["0.5×", "0.75×", "Default", "1.25×", "1.5×", "1.75×", "2×"]
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Steadyframe")
+        self.title("TrueCadence")
         self.minsize(620, 520)
         self.events = queue.Queue()
         self.stop = False
@@ -81,13 +83,23 @@ class App(tk.Tk):
         ttk.Label(o, textvariable=self.folder_label_var()).pack(side="left")
         ttk.Button(o, text="Choose…", command=self.choose).pack(side="right")
 
-        self.go = ttk.Button(f, text="Render", command=self.start)
-        self.go.grid(row=7, column=1, sticky="w", **pad)
+        ttk.Label(f, text="Sensitivity").grid(row=7, column=0, sticky="w", **pad)
+        self.sens = ttk.Combobox(f, values=SENS_LABELS, state="readonly", width=16)
+        self.sens.current(2)
+        self.sens.grid(row=7, column=1, sticky="w", **pad)
+        ttk.Label(f, text="Higher finds smaller repeats and timing slips; lower fixes only obvious ones.",
+                  foreground="gray").grid(row=8, column=1, columnspan=2, sticky="w", padx=10)
+
+        g = ttk.Frame(f)
+        g.grid(row=9, column=1, columnspan=2, sticky="ew", **pad)
+        self.go = ttk.Button(g, text="Render", command=self.start)
+        self.go.pack(side="left")
+        ttk.Button(g, text="Install DaVinci Resolve script", command=self.install_resolve).pack(side="right")
         self.bar = ttk.Progressbar(f, maximum=1.0)
-        self.bar.grid(row=8, column=0, columnspan=3, sticky="ew", **pad)
+        self.bar.grid(row=10, column=0, columnspan=3, sticky="ew", **pad)
         self.log = tk.Text(f, height=8, state="disabled", wrap="word")
-        self.log.grid(row=9, column=0, columnspan=3, sticky="nsew", **pad)
-        f.rowconfigure(9, weight=1)
+        self.log.grid(row=11, column=0, columnspan=3, sticky="nsew", **pad)
+        f.rowconfigure(11, weight=1)
 
         dev = device().type
         self.say({"cuda": "Using the NVIDIA GPU.", "mps": "Using the Apple GPU.",
@@ -99,8 +111,8 @@ class App(tk.Tk):
 
     def folder_label_var(self):
         self._fl = tk.StringVar()
-        self.folder.trace_add("write", lambda *_: self._fl.set(self.folder.get() or "Next to each original (…_steadyframe)"))
-        self._fl.set("Next to each original (…_steadyframe)")
+        self.folder.trace_add("write", lambda *_: self._fl.set(self.folder.get() or "Next to each original (…_truecadence)"))
+        self._fl.set("Next to each original (…_truecadence)")
         return self._fl
 
     def sync(self):
@@ -120,6 +132,17 @@ class App(tk.Tk):
         for i in reversed(self.clips.curselection()):
             self.clips.delete(i)
 
+    def install_resolve(self):
+        from truecadence.resolve import install
+        try:
+            path = install()
+        except Exception as e:  # shown to the user
+            messagebox.showerror("TrueCadence", f"Could not install the Resolve script: {e}")
+            return
+        self.say(f"Resolve script installed: {path}")
+        messagebox.showinfo("TrueCadence", "Installed. In DaVinci Resolve: Workspace > Scripts > TrueCadence.\n"
+                                           "Restart Resolve if it was open. Install again if you move TrueCadence.")
+
     def choose(self):
         d = filedialog.askdirectory(title="Save results to")
         if d:
@@ -138,7 +161,8 @@ class App(tk.Tk):
         up = {"Off": 1, "2×": 2, "4×": 4}[self.upscale.get()]
         return Settings(out_fps=fps, slow=[1, 2, 4][self.slow.current()], upscale=up,
                         upscaler=UPSCALERS[self.upscaler.get()], codec=codec,
-                        folder=Path(self.folder.get()) if self.folder.get() else None)
+                        folder=Path(self.folder.get()) if self.folder.get() else None,
+                        sensitivity=SENS[self.sens.current()])
 
     def start(self):
         if self.worker:
@@ -147,12 +171,12 @@ class App(tk.Tk):
             return
         clips = list(self.clips.get(0, "end"))
         if not clips:
-            messagebox.showinfo("Steadyframe", "Add a clip first.")
+            messagebox.showinfo("TrueCadence", "Add a clip first.")
             return
         try:
             s = self.settings()
         except ValueError as e:
-            messagebox.showerror("Steadyframe", str(e))
+            messagebox.showerror("TrueCadence", str(e))
             return
         self.stop = False
         self.go.config(text="Stop")
@@ -194,7 +218,7 @@ class App(tk.Tk):
 if __name__ == "__main__":
     import sys
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-psn"):  # arguments: run as the command line tool
-        from steadyframe.__main__ import main
+        from truecadence.__main__ import main
         main()
     else:
         App().mainloop()

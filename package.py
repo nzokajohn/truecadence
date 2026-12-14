@@ -1,10 +1,10 @@
 """Build a double-clickable app for the computer this runs on (PyInstaller cannot cross-build):
 
-    macOS   -> dist/Steadyframe.app
-    Windows -> dist/Steadyframe/Steadyframe.exe   (zip the folder to share it)
+    macOS   -> dist/TrueCadence.app
+    Windows -> dist/TrueCadence/TrueCadence.exe   (zip the folder to share it)
 
 Run `python fetch.py --no-models` first. The AI models are NOT put in the app: it downloads them on first use
-into the user's own folder (see steadyframe/models.py). FFmpeg is bundled, with its licence notice.
+into the user's own folder (see truecadence/models.py). FFmpeg is bundled, with its licence notice.
 """
 import os
 import subprocess
@@ -24,14 +24,14 @@ def main():
     *_, ff, fp = subprocess.check_output(
         [PY, "-c", "import static_ffmpeg.run as r; print(*r.get_or_fetch_platform_executables_else_raise(), sep='\\n')"],
         cwd=ROOT, text=True).splitlines()
-    args = [PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", "Steadyframe",
+    args = [PY, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", "TrueCadence",
             "--add-binary", f"{ff}{SEP}ffmpeg", "--add-binary", f"{fp}{SEP}ffmpeg",
             "--add-data", f"{ROOT / 'LICENSE'}{SEP}.", "--add-data", f"{ROOT / 'NOTICE.md'}{SEP}.",
-            "--add-data", f"{ROOT / 'licenses'}{SEP}licenses",
+            "--add-data", f"{ROOT / 'licenses'}{SEP}licenses", "--add-data", f"{ROOT / 'resolve'}{SEP}resolve",
             "--exclude-module", "static_ffmpeg",
-            "--osx-bundle-identifier", "org.steadyframe.app", str(ROOT / "run_gui.py")]
+            "--osx-bundle-identifier", "org.truecadence.app", str(ROOT / "run_gui.py")]
     subprocess.check_call(list(map(str, args)), cwd=ROOT)
-    out = ROOT / "dist" / ("Steadyframe.app" if sys.platform == "darwin" else "Steadyframe")
+    out = ROOT / "dist" / ("TrueCadence.app" if sys.platform == "darwin" else "TrueCadence")
     print(f"\nBuilt {out}")
     if sys.platform == "darwin":
         print("Not signed: on another Mac, right-click > Open the first time (or sign it with your Developer ID).")
