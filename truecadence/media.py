@@ -83,10 +83,14 @@ def probe(path) -> ClipInfo:
     def tag(k):
         x = v.get(k)
         return None if x in (None, "", "unknown") else x
-    space, prim, trc = tag("color_space"), tag("color_primaries"), tag("color_transfer")
+    raw_space, prim, trc = tag("color_space"), tag("color_primaries"), tag("color_transfer")
+    # The output is YUV: keep the source's matrix tag only if it is a YUV one ("gbr" = RGB source, e.g. ProRes 4444
+    # or a screen recording, is not; encoders refuse it). Others get the standard tag for their matrix below.
+    space = raw_space if raw_space in ("bt709", "bt470bg", "smpte170m", "bt2020nc", "bt2020c", "smpte240m") else None
+    rgb_source = raw_space == "gbr"
     matrix = ("bt2020" if space in ("bt2020nc", "bt2020c") else "bt601" if space in ("bt470bg", "smpte170m")
-              else ("bt601" if h < 600 else "bt709") if space is None else "bt709")
-    rng = "pc" if tag("color_range") == "pc" else "tv"
+              else ("bt601" if h < 600 and not rgb_source else "bt709") if space is None else "bt709")
+    rng = "pc" if tag("color_range") == "pc" and not rgb_source else "tv"  # RGB is full range by nature; video out is not
     pix = v.get("pix_fmt", "")
     depth = int(v.get("bits_per_raw_sample") or 0) or (16 if "16" in pix else 12 if "12" in pix else 10 if "10" in pix else 8)
     d = {"bt601": ("smpte170m",) * 3, "bt2020": ("bt2020", "bt709", "bt2020nc")}.get(matrix, ("bt709",) * 3)
