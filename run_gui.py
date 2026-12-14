@@ -15,8 +15,8 @@ UPSCALER_NOTES = {
     "span": "SPAN: fast. Works at 2× and 4×.",
     "nomos": "Nomos2: slower than SPAN. Works at 4× (2× is made from 4×).",
 }
-SENS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-SENS_LABELS = ["0.5×", "0.75×", "Default", "1.25×", "1.5×", "1.75×", "2×"]
+SENS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0]
+SENS_LABELS = ["0.5×", "0.75×", "Default", "1.25×", "1.5×", "1.75×", "2×", "2.5×", "3×", "4×"]
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
 

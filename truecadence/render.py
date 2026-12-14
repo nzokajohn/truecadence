@@ -37,6 +37,7 @@ class Settings:
     sensitivity: float = 1.0
     output: Path | None = None     # exact output file (overrides folder / automatic name)
     rebuild: tuple = ()            # (in, out) source frames: keep both, make every frame between them new
+    keep: tuple = ()               # source frames to leave exactly as they are
 
     def ratio(self, info):
         return (self.out_fps / info.fps if self.out_fps else 1.0) * max(1, self.slow)
@@ -154,7 +155,7 @@ def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel
     log(f"{info.path.name}: {info.width}x{info.height} · {info.fps:.3f} fps · {info.color_label}")
     t0 = time.time()
     a = analyze(info, lambda p: progress("analyse", p), cancel)
-    timing = compute_timing(a, s.sensitivity, s.rebuild)
+    timing = compute_timing(a, s.sensitivity, s.rebuild, s.keep)
     log(f"  {a.count} frames · {len(timing.cuts)} cuts · {len(timing.duplicates)} repeats · "
         f"{len(timing.retimed)} retimed · {len(timing.glitches)} glitches")
     ops = make_plan(timing, s.ratio(info))

@@ -90,8 +90,81 @@ ranges are fine (source frame numbers, e.g. from your editor):
 .venv/bin/python -m truecadence clip.mp4 --rebuild 120-135,300-310
 ```
 
+**Leave a frame as it is.** Higher sensitivity finds smaller slips, also ones you may not want smoothed. List those
+source frames and they are kept exactly as they are:
+
+```
+.venv/bin/python -m truecadence clip.mp4 --sensitivity 3 --keep 140,212
+```
+
 Results go next to the original as `clip_truecadence.mp4` (or into `--out` / the chosen folder). Nothing is ever
 overwritten.
+
+### What sensitivity finds
+
+Measured on test clips with known faults planted in a camera pan (8 of each), on a clean clip for false alarms:
+
+| Fault | 0.5× | Default | 1.5× | 2× | 3× | 4× |
+|---|---|---|---|---|---|---|
+| Repeated frame | 100% | 100% | 100% | 100% | 100% | 100% |
+| Skipped frame (jump) | 0% | 100% | 100% | 100% | 100% | 100% |
+| Frame ½ a frame late | 0% | 100% | 100% | 100% | 100% | 100% |
+| Frame 0.3 of a frame late | 0% | 0% | 0% | 100% | 100% | 100% |
+| Frame 0.2 of a frame late | 0% | 0% | 0% | 0% | 100% | 100% |
+| Frame 0.1 of a frame late | 0% | 0% | 0% | 0% | 0% | 0% |
+| False alarms on the clean clip | 0 | 0 | 0 | 0 | 0 | 0 |
+
+Slips under about 0.15 of a frame are below what the analysis can tell apart from normal motion. A small subject
+moving over a still background (a ball on a plain wall) is harder: there the analysis may miss slips at any
+setting, and rebuilding the stretch by hand (above) is the fix.
+
+## The window, explained
+
+These pictures are of **TrueCadence for Mac**, which has every option. The window in this repository
+(`run_gui.py`) is simpler: it has frame rate, slow motion, upscale, format, folder and sensitivity, and the
+rebuild and keep options are on the command line. The effects under **Advanced** are Mac only.
+
+![TrueCadence main window](docs/app_window.png)
+
+- **Viewer** (top left): plays the clip. Buttons under it: go to start, step back a frame, play, step forward,
+  go to end, loop, and before/after comparison zoom. Time code on the left, frame number on the right.
+- **Motion per frame** (the graph under the viewer): how far the picture moves at every frame, one dot per frame.
+  Repaired frames are coloured. Pinch or scroll to zoom in, click to jump to a frame.
+  - **Rebuild a stretch**: when zoomed in, drag across the graph to draw a box (the green box in the picture). Its
+    edges snap to real frames and have handles to make it shorter or longer, like a crop tool. The in and out frames
+    are kept and every frame between them is made new.
+  - **Right-click a dot** for that frame's options: *Don't smooth this frame* (dismiss a detection), *New shot
+    starts here*, *Not a cut*, *Repeated frame: replace with a new one*, remove a rebuild box, or clear your marks.
+- **Clip** (right): name, size, frame rate, length, colour.
+- **Analysis**: what was found: repeated frames, mistimed frames and jumps, scene cuts, deliberate holds that are
+  kept. **Sensitivity** under it goes from Gentle (0.5×) to Thorough (4×); above 2× it finds slips down to about a
+  fifth of a frame.
+- **Conversion · all clips**: frame rate (keep, a preset or custom 1–240 fps), AI upscale (SPAN, Nomos2 or Apple;
+  2× or 4×), speed (normal, ½ or ¼ slow motion).
+- **Advanced**: closed by default; the number shows how many options are on.
+- **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**.
+- **Batch** (bottom): every clip you dropped in, with **Render batch** to do them all.
+
+<img src="docs/app_settings.png" width="320" align="right" alt="Settings panel with Advanced open">
+
+**Advanced** (open on the right), all off by default:
+
+- **Calm boiling textures**: steadies shimmering skin, hair, grass and green-screen edges in AI clips.
+- **Smooth colour jumps**: eases sudden exposure or colour steps where AI generations were joined.
+- **Motion blur**: camera-like blur from the real motion; the angle sets how long it is (180° is the film look).
+- **Alpha background**: for clips with transparency; the colour behind the alpha.
+- **Steady camera wobble**: smooths small shakes in AI camera moves; real pans pass through. Crops in 2%.
+- **Film grain**: colourless grain on the final picture, from 16mm to 65/70mm.
+- **Play safe on risky frames**: where a new frame would likely smear (fast hands, morphing), the nearest real frame
+  is used instead. Risky frames are marked red on the graph either way.
+- **Trim still start and end**: cuts frames that stand still at the very start and end, keeping one.
+- **Remove banding**: smooths steps in skies and soft gradients of 8-bit footage.
+- **Match look to a reference clip**: matches colour and exposure of every clip to the one you pick.
+- **Seamless loop**: the end flows back into the start.
+
+Every ⓘ in the app opens a short explanation of that part.
+
+<br clear="right">
 
 ## 3. Make an app (optional)
 

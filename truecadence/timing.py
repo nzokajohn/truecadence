@@ -24,9 +24,9 @@ def median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
-def compute_timing(a, sensitivity=1.0, rebuild=()) -> Timing:
+def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
     """rebuild: (in, out) source frame pairs: both kept, every frame between them made new."""
-    sens = min(2.0, max(0.5, sensitivity))
+    sens = min(4.0, max(0.5, sensitivity))
     n = a.count
     t = Timing(times=[float(i) for i in range(n)])
     if n < 2:
@@ -219,20 +219,30 @@ def compute_timing(a, sensitivity=1.0, rebuild=()) -> Timing:
             run = dev[i:j + 1]
             net, size = abs(sum(run)), sum(abs(v) for v in run)
             witnessed = sum(dev[q] * dev_pix[q] for q in range(i, j + 1)) > 0
-            if len(run) >= 2 and net < max(0.35, 0.3 * size) and witnessed:
+            balanced = len(run) >= 2 and net < max(0.35, 0.3 * size) and witnessed
+            # Above 2x sensitivity a jump's run picks up tiny neighbours (under 0.15 of a frame) that can make it
+            # look balanced: judge it by its strong part. Up to 2x every part is that strong, so nothing changes.
+            bi, bj = i, j
+            while bi < bj and abs(dev[bi]) < 0.15:
+                bi += 1
+            while bj > bi and abs(dev[bj]) < 0.15:
+                bj -= 1
+            strong = dev[bi:bj + 1]
+            jump = not (len(strong) >= 2 and abs(sum(strong)) < max(0.35, 0.3 * sum(abs(v) for v in strong)))
+            w = burst_window(bi, bj, sum(strong), witnessed) if jump or not balanced else None
+            if balanced and not w:
                 c = even_out(run, 0.1, i > 0, j + 1 < m)
                 for q, v in enumerate(c):
                     shift[i + q] = v
                 t.retimed += [real[q] for q in range(i, j + 2) if abs(shift[q]) > 0.05]
             else:
-                w = burst_window(i, j, sum(run), witnessed)
                 if w:
                     lo, hi, scale = w
-                    c = even_out([dev[q] * scale if i <= q <= j else 0.0 for q in range(lo, hi + 1)], 0.001, True, True)
+                    c = even_out([dev[q] * scale if bi <= q <= bj else 0.0 for q in range(lo, hi + 1)], 0.001, True, True)
                     for q, v in enumerate(c):
                         shift[lo + q] = v
                     t.retimed += [real[q] for q in range(lo, hi + 2) if abs(shift[q]) > 0.05]
-                    t.seams.append(real[j + 1])
+                    t.seams.append(real[bj + 1])
             i = j + 1
 
         last = -math.inf
@@ -243,6 +253,11 @@ def compute_timing(a, sensitivity=1.0, rebuild=()) -> Timing:
             end = real[i + 1] if i < m else e
             for k in range(real[i] + 1, end):
                 t.times[k] = time
+    for k in keep:  # the user's "leave this frame as it is"
+        if 0 < k < n:
+            t.times[k] = float(k)
+            t.duplicates = [d for d in t.duplicates if d != k]
+            t.retimed = [r for r in t.retimed if r != k]
     for lo, hi in rebuild:
         if 0 <= lo and hi < n and hi - lo > 1 and t.times[hi] > t.times[lo]:
             for k in range(lo + 1, hi):
@@ -406,6 +421,7 @@ def self_test():
     v.ratio = [math.nan] + [(ct[i] - ct[i - 1]) / (ct[i + 1] - ct[i - 1]) for i in range(1, n - 1)] + [math.nan]
     tv = compute_timing(v)
     assert abs(tv.times[20] - 20.4) < 0.1 and all(i == 20 or abs(tv.times[i] - i) < 0.1 for i in range(n))
+    assert compute_timing(v, keep=[20]).times[20] == 20.0 and 20 not in compute_timing(v, keep=[20]).retimed
     rb = compute_timing(v, rebuild=[(10, 15)])  # in/out kept, 11-14 made new between them
     plan = make_plan(rb, 1.0)
     assert all(k in rb.duplicates for k in range(11, 15)) and not any(op[0] == "copy" and 11 <= op[1] <= 14 for op in plan)

@@ -79,7 +79,7 @@ local CODEC = { { "ProRes 422 HQ · 10-bit (for editing)", "prores", "mov" } }
 if MAC then CODEC[#CODEC + 1] = { "ProRes 4444 XQ · 10-bit + alpha", "prores4444", "mov" } end
 CODEC[#CODEC + 1] = { "HEVC · keeps 10-bit", "hevc", "mp4" }
 CODEC[#CODEC + 1] = { "H.264 · 8-bit (plays everywhere)", "h264", "mp4" }
-local SENS = { { "0.5×", 0.5 }, { "0.75×", 0.75 }, { "Default", 1 }, { "1.25×", 1.25 }, { "1.5×", 1.5 }, { "1.75×", 1.75 }, { "2×", 2 } }
+local SENS = { { "0.5×", 0.5 }, { "0.75×", 0.75 }, { "Default", 1 }, { "1.25×", 1.25 }, { "1.5×", 1.5 }, { "1.75×", 1.75 }, { "2×", 2 }, { "3×", 3 }, { "4×", 4 } }
 local LISTS = { src = SOURCES, fps = FPS, speed = SPEED, upscale = UPSCALE, upscaler = UPSCALER, codec = CODEC, sens = SENS }
 local CHECKS = {}
 if MAC then
