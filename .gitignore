@@ -1,0 +1,13 @@
+# AI models are downloaded by the app, never committed (see NOTICE.md)
+models/
+*.pth
+*.pkl
+*.safetensors
+*.part
+.venv/
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,399 @@
+"""Where each source frame really belongs in time, and the output frame plan. Port of the macOS app's Planner.swift."""
+import math
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Timing:
+    times: list                                     # true time of each source frame, in source-frame units
+    cuts: list = field(default_factory=list)        # first frame of each new shot (never blended across)
+    duplicates: list = field(default_factory=list)  # repeats inside moving shots (replaced by real in-betweens)
+    retimed: list = field(default_factory=list)     # early/late frames moved back onto an even clock
+    holds: list = field(default_factory=list)       # deliberate freezes (4+ identical frames), left as they are
+    glitches: list = field(default_factory=list)    # one-frame glitches, rebuilt from the neighbours
+    still_head: int = 0
+    still_tail: int = 0
+    seams: list = field(default_factory=list)       # generation-extension joins (picture jumps ahead)
+
+
+def median(v):
+    if not v:
+        return 0.0
+    s = sorted(v)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def compute_timing(a, sensitivity=1.0) -> Timing:
+    sens = min(2.0, max(0.5, sensitivity))
+    n = a.count
+    t = Timing(times=[float(i) for i in range(n)])
+    if n < 2:
+        return t
+    diff, step, residual, hist = a.diff, a.step, a.residual, a.hist_dist
+
+    # 0. One-frame glitches: unlike both neighbours, which are alike; a flash (same layout) stays.
+    if len(a.skip_diff) == n:
+        for k in range(2, max(2, n - 2)):
+            via = min(diff[k], diff[k + 1])
+            around = [diff[j] for j in range(max(1, k - 8), min(n - 1, k + 9) + 1) if j not in (k, k + 1)]
+            flash = len(a.ncc) == n and a.ncc[k] > 0.8 and a.ncc[k + 1] > 0.8
+            if via > max(4, 3 * a.skip_diff[k + 1]) and via > 3 * median(around) and not flash:
+                t.glitches.append(k)
+    glitchy = {x for g in t.glitches for x in (g, g + 1)}
+
+    # 1. Cuts.
+    light_changes = []
+    for i in range(1, n):
+        if i in glitchy:
+            continue
+        near = [j for j in range(max(1, i - 8), min(n - 1, i + 8) + 1) if j != i]
+        md = median([diff[j] for j in near])
+        spike = residual[i] > max(0.5, 2.5 * median([residual[j] for j in near])) and diff[i] > max(8, 2.5 * md)
+        before = diff[i - 1] if i > 1 else 0
+        after = diff[i + 1] if i + 1 < n else 0
+        isolated = diff[i] > 2 * max(before, after)
+        explode = diff[i] > max(15, 20 * md) and (residual[i] > 0.3 or hist[i] > 0.2)
+        hb = hist[i - 1] if i > 1 else 0
+        ha = hist[i + 1] if i + 1 < n else 0
+        fast_cut = diff[i] > max(15, 1.8 * max(before, after)) and hist[i] > max(0.1, 2.5 * max(hb, ha))
+        dark = (len(a.brightness) == n and len(a.ncc) == n and max(a.brightness[i - 1], a.brightness[i]) < 0.12
+                and hist[i] > 0.2 and residual[i] > 0.6 and a.ncc[i] < 0.5)
+        strong = spike or explode or dark or (hist[i] > 0.35 and isolated)
+        same_layout = len(a.ncc) == n and a.ncc[i] > 0.6
+        if fast_cut and same_layout and not strong:
+            light_changes.append(i)
+        if (strong or (fast_cut and not same_layout)) and i - (t.cuts[-1] if t.cuts else -10) >= 2:
+            t.cuts.append(i)
+
+    # 2. Per shot.
+    bounds = [0] + t.cuts + [n]
+    for si in range(len(bounds) - 1):
+        s, e = bounds[si], bounds[si + 1]
+        if e - s < 4:
+            continue
+
+        def is_dup(k):
+            return diff[k] < 0.6 or (step[k] < 0.03 and diff[k] < 3)
+        if s == 0:
+            k = 1
+            while k < e and is_dup(k):
+                k += 1
+            if k - 1 >= 3 and k < e - 4:
+                t.still_head = k - 1
+        if e == n:
+            k = n - 1
+            while k > s and is_dup(k):
+                k -= 1
+            if n - 1 - k >= 3 and k > s + 4:
+                t.still_tail = n - 1 - k
+
+        def local_pace(k):
+            lo, hi = max(s + 1, k - 6), min(e - 1, k + 6)
+            return sum(step[lo:hi + 1]) / (hi - lo + 1)
+
+        protected = set()
+        k = s + 1
+        while k < e:
+            if not is_dup(k):
+                k += 1
+                continue
+            j = k
+            while j < e and is_dup(j):
+                j += 1
+            if j - k >= 3:
+                protected.update(range(k, j))
+                t.holds.append((k - 1, j - 1))
+            k = j
+        protected.update(k for k in range(s + 1, e) if hist[k] > 0.2)
+        for c in light_changes:
+            protected.update(k for k in range(c - 2, c + 3) if s < k < e)
+
+        def frozen(k):
+            near = sorted(diff[j] for j in range(k - 4, k + 5) if j != k and s < j < e)
+            if len(near) < 4:
+                return False
+            med = near[len(near) // 2]
+            return med >= 1.0 and diff[k] < 0.2 * sens * med
+
+        real = [s]
+        glitch_set = set(t.glitches)
+        for k in range(s + 1, e):
+            pace = local_pace(k)
+            if k in glitch_set:
+                continue
+            if is_dup(k) and k not in protected and ((pace >= 0.5 / sens and step[k] < 0.15 * sens * pace) or frozen(k)):
+                t.duplicates.append(k)
+            else:
+                real.append(k)
+        m = len(real) - 1
+        if m < 2:
+            continue
+        gap = [float(real[i + 1] - real[i]) for i in range(m)]
+        motion = [sum(step[real[i] + 1:real[i + 1] + 1]) for i in range(m)]
+        change = [sum(diff[real[i] + 1:real[i + 1] + 1]) for i in range(m)]
+        in_hold = [real[i + 1] in protected for i in range(m)]
+
+        dev = [0.0] * m
+        dev_pix = [0.0] * m
+        for i in range(m):
+            if in_hold[i]:
+                continue
+            win = [j for j in range(max(0, i - 3), min(m - 1, i + 3) + 1) if not in_hold[j]]
+            gaps = sum(gap[j] for j in win)
+            pace = sum(motion[j] for j in win) / gaps
+            pace_pix = sum(change[j] for j in win) / gaps
+            if pace >= 0.5:
+                dev[i] = motion[i] / pace - gap[i]
+            if pace_pix > 0:
+                dev_pix[i] = change[i] / pace_pix - gap[i]
+
+        dev_speed = list(dev)
+        eqs = []
+        if len(a.ratio) == n:
+            for i in range(1, m):
+                if real[i + 1] == real[i] + 1 and not in_hold[i - 1] and not in_hold[i]:
+                    r = a.ratio[real[i]]
+                    if math.isfinite(r):
+                        eqs.append((i, r))
+        if eqs:
+            x = solve_times([float(v) for v in real], eqs)
+            covered = [False] * m
+            for i, _ in eqs:
+                covered[i - 1] = covered[i] = True
+            for i in range(m):
+                if covered[i]:
+                    dev[i] = x[i + 1] - x[i]
+
+        shift = [0.0] * (m + 1)
+
+        def burst_window(i, j, net, witnessed):
+            speed_net = sum(dev_speed[i:j + 1])
+            if not (j - i < 3 and net >= 0.4 / sens and witnessed and speed_net >= 0.6 / sens):
+                return None
+            if len(a.ratio) == n:
+                c = real[j + 1]
+                r = [a.ratio[q] for q in range(c - 12, c + 13) if s < q < e and math.isfinite(a.ratio[q])]
+                if len(r) >= 16:
+                    mean = sum(r) / len(r)
+                    r = [v - mean for v in r]
+
+                    def corr(lag):
+                        xs, ys = r[:-lag], r[lag:]
+                        xy = sum(p * q for p, q in zip(xs, ys))
+                        xx, yy = sum(p * p for p in xs), sum(q * q for q in ys)
+                        return xy / math.sqrt(xx * yy) if xx > 0 and yy > 0 else 0
+                    if any(corr(lag) >= 0.8 for lag in range(2, 7)):
+                        return None
+
+            def pace_of(rng):
+                g = [q for q in rng if 0 <= q < m and not in_hold[q]]
+                if len(g) < 4:
+                    return None
+                return sum(motion[q] for q in g) / sum(gap[q] for q in g)
+            before, after = pace_of(range(i - 6, i)), pace_of(range(j + 1, j + 7))
+            if before is None or after is None or min(before, after) < 0.5 or max(before, after) / min(before, after) >= 1.4:
+                return None
+            lo, hi = i, j
+            while lo > 0 and i - lo < 12 and not in_hold[lo - 1]:
+                lo -= 1
+            while hi < m - 1 and hi - j < 12 and not in_hold[hi + 1]:
+                hi += 1
+            excess = sum(motion[i:j + 1]) / ((before + after) / 2) - sum(gap[i:j + 1])
+            return (lo, hi, max(1.0, excess / net)) if i - lo >= 4 and hi - j >= 4 else None
+
+        i = 0
+        while i < m:
+            if abs(dev[i]) < 0.3 / sens:
+                i += 1
+                continue
+            j = i
+            while j + 1 < m and abs(dev[j + 1]) >= 0.3 / sens:
+                j += 1
+            run = dev[i:j + 1]
+            net, size = abs(sum(run)), sum(abs(v) for v in run)
+            witnessed = sum(dev[q] * dev_pix[q] for q in range(i, j + 1)) > 0
+            if len(run) >= 2 and net < max(0.35, 0.3 * size) and witnessed:
+                c = even_out(run, 0.1, i > 0, j + 1 < m)
+                for q, v in enumerate(c):
+                    shift[i + q] = v
+                t.retimed += [real[q] for q in range(i, j + 2) if abs(shift[q]) > 0.05]
+            else:
+                w = burst_window(i, j, sum(run), witnessed)
+                if w:
+                    lo, hi, scale = w
+                    c = even_out([dev[q] * scale if i <= q <= j else 0.0 for q in range(lo, hi + 1)], 0.001, True, True)
+                    for q, v in enumerate(c):
+                        shift[lo + q] = v
+                    t.retimed += [real[q] for q in range(lo, hi + 2) if abs(shift[q]) > 0.05]
+                    t.seams.append(real[j + 1])
+            i = j + 1
+
+        last = -math.inf
+        for i in range(m + 1):
+            time = max(real[i] + shift[i], last + 0.05)
+            t.times[real[i]] = time
+            last = time
+            end = real[i + 1] if i < m else e
+            for k in range(real[i] + 1, end):
+                t.times[k] = time
+    t.duplicates.sort()
+    return t
+
+
+def solve_times(slots, eqs, pull=0.02):
+    """Least-squares offsets x from votes (T[i]-T[i-1]) = r(T[i+1]-T[i-1]), light pull to 0. Conjugate gradient."""
+    n = len(slots)
+
+    def J(v):
+        return [(r - 1) * v[i - 1] + v[i] - r * v[i + 1] for i, r in eqs]
+
+    def Jt(e):
+        out = [0.0] * n
+        for k, (i, r) in enumerate(eqs):
+            out[i - 1] += (r - 1) * e[k]
+            out[i] += e[k]
+            out[i + 1] -= r * e[k]
+        return out
+
+    def A(v):
+        return [p + pull * q for p, q in zip(Jt(J(v)), v)]
+    b = [-v for v in Jt(J(slots))]
+    x, res, p = [0.0] * n, list(b), list(b)
+    rr = sum(v * v for v in res)
+    for _ in range(4 * n + 50):
+        if rr <= 1e-12:
+            break
+        ap = A(p)
+        alpha = rr / sum(u * v for u, v in zip(p, ap))
+        for k in range(n):
+            x[k] += alpha * p[k]
+            res[k] -= alpha * ap[k]
+        rr2 = sum(v * v for v in res)
+        p = [res[k] + rr2 / rr * p[k] for k in range(n)]
+        rr = rr2
+    return x
+
+
+def even_out(dev, pull, anchor_start, anchor_end):
+    """min sum (c[t+1]-c[t]-dev[t])^2 + pull*sum c^2 (+ anchors); tridiagonal, Thomas algorithm."""
+    k = len(dev) + 1
+    diag, rhs = [pull] * k, [0.0] * k
+    if anchor_start:
+        diag[0] += 1
+    if anchor_end:
+        diag[k - 1] += 1
+    for t, d in enumerate(dev):
+        diag[t] += 1
+        diag[t + 1] += 1
+        rhs[t] -= d
+        rhs[t + 1] += d
+    cp, dp = [0.0] * k, [0.0] * k
+    cp[0], dp[0] = -1 / diag[0], rhs[0] / diag[0]
+    for t in range(1, k):
+        den = diag[t] + cp[t - 1]
+        cp[t] = -1 / den
+        dp[t] = (rhs[t] + dp[t - 1]) / den
+    c = [0.0] * k
+    c[-1] = dp[-1]
+    for t in range(k - 2, -1, -1):
+        c[t] = dp[t] - cp[t] * c[t + 1]
+    return c
+
+
+def make_plan(timing: Timing, ratio: float):
+    """Output frame j shows true time j/ratio. Ops: ("copy", a) or ("mix", a, b, phase)."""
+    tau, n = timing.times, len(timing.times)
+    out_count = max(1, math.ceil(n * ratio - 1e-6))
+    starts, ends = [0] + timing.cuts, timing.cuts + [n]
+    snap = 0.04
+    ops, shot = [], 0
+    for j in range(out_count):
+        t = j / ratio
+        while shot + 1 < len(starts) and t >= ends[shot] - 0.5:
+            shot += 1
+        s, e = starts[shot], ends[shot]
+        if t <= tau[s]:
+            ops.append(("copy", s))
+            continue
+        if t >= tau[e - 1]:
+            ops.append(("copy", e - 1))
+            continue
+        lo, hi = s, e - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if tau[mid] > t:
+                hi = mid
+            else:
+                lo = mid + 1
+        b = lo
+        a = b - 1
+        while a > s and tau[a - 1] == tau[a]:
+            a -= 1
+        phase = (t - tau[a]) / (tau[b] - tau[a])
+        if phase < snap:
+            ops.append(("copy", a))
+        elif phase > 1 - snap:
+            ops.append(("copy", b))
+        else:
+            ops.append(("mix", a, b, phase))
+    return ops
+
+
+def self_test():
+    """Same checks as the macOS app's selftest (timing part). Run: python -m steadyframe.timing"""
+    from types import SimpleNamespace as NS
+
+    def clip(steps, hist=None, res=0.2, dmul=3):
+        return NS(count=len(steps) + 1, step=[0] + steps, diff=[0] + [s * dmul for s in steps],
+                  residual=[0] + [res] * len(steps), hist_dist=[0] + (hist or [0.01] * len(steps)),
+                  ratio=[], brightness=[], ncc=[], skip_diff=[])
+    # 16 fps padded to 24 by repeats -> 16 duplicates, even times.
+    n = 48
+    pos = [2 * ((2 * i) // 3) for i in range(n)]
+    t = compute_timing(clip([pos[i] - pos[i - 1] for i in range(1, n)]))
+    assert not t.cuts and len(t.duplicates) == 16, (t.cuts, len(t.duplicates))
+    real = [i for i in range(n - 3) if i == 0 or pos[i] != pos[i - 1]]
+    off = sum(t.times[i] - pos[i] * 0.75 for i in real) / len(real)
+    assert all(abs(t.times[i] - (pos[i] * 0.75 + off)) < 0.1 for i in real)
+    # Real speed changes, stop, hold, reverse: untouched.
+    r = [3, 3, 3, 3, 2.5, 2, 1.5, 1, 0.5, 0, 0, 0, 0, 0.5, 1, 2, 3, 4, 5, 5, 5, 5]
+    tb = compute_timing(clip(r))
+    assert tb.times == [float(i) for i in range(len(r) + 1)] and not tb.retimed and not tb.duplicates and len(tb.holds) == 1
+    # Burst spread; lasting speed-up left alone.
+    burst = [6.0 if i == 20 else 3.0 for i in range(40)]
+    tbu = compute_timing(clip(burst))
+    gaps = [tbu.times[i] - tbu.times[i - 1] for i in range(1, 41)]
+    assert gaps[20] > 1.6 and abs(tbu.times[0]) < 0.06 and abs(tbu.times[40] - 40) < 0.06
+    content = [sum(burst[:k]) for k in range(41)]
+    assert max((content[i] - content[i - 1]) / gaps[i - 1] for i in range(1, 41)) < 1.3 * 3
+    assert not compute_timing(clip([6.0 if i >= 20 else 3.0 for i in range(40)])).retimed
+    # Hard cut found; dissolve is no cut.
+    c = clip([3] * len(r))
+    c.diff = [0] + [9] * len(r)
+    c.diff[10], c.hist_dist[10] = 60, 0.8
+    assert compute_timing(c).cuts == [10]
+    c.diff = [0] + [12] * len(r)
+    for k in range(6, 16):
+        c.hist_dist[k] = 0.5
+    tc = compute_timing(c)
+    assert not tc.cuts and tc.times == [float(i) for i in range(len(r) + 1)]
+    # Plans.
+    assert make_plan(Timing([0., 1., 2., 3.]), 2) == [("copy", 0), ("mix", 0, 1, 0.5), ("copy", 1), ("mix", 1, 2, 0.5),
+                                                       ("copy", 2), ("mix", 2, 3, 0.5), ("copy", 3), ("copy", 3)]
+    assert len(make_plan(Timing([float(i) for i in range(158)]), 1.25)) == 198
+    assert len(make_plan(Timing([float(i) for i in range(144)]), 25 / 24)) == 150
+    assert ("mix", 1, 2, 0.5) not in make_plan(Timing([0., 1., 2., 3.], cuts=[2]), 2)
+    # Per-point votes: one frame 0.4 late is moved, the rest stay.
+    n = 40
+    ct = [20.4 if i == 20 else float(i) for i in range(n)]
+    v = clip([3 * (ct[i] - ct[i - 1]) for i in range(1, n)])
+    v.diff = [0] + [9 * (ct[i] - ct[i - 1]) for i in range(1, n)]
+    v.ratio = [math.nan] + [(ct[i] - ct[i - 1]) / (ct[i + 1] - ct[i - 1]) for i in range(1, n - 1)] + [math.nan]
+    tv = compute_timing(v)
+    assert abs(tv.times[20] - 20.4) < 0.1 and all(i == 20 or abs(tv.times[i] - i) < 0.1 for i in range(n))
+    print("timing self-test ok")
+
+
+if __name__ == "__main__":
+    self_test()

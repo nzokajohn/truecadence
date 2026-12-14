@@ -1,0 +1,37 @@
+# Builds the macOS app and the Windows app on GitHub's machines (PyInstaller cannot cross-build).
+# Run it from the Actions tab ("Run workflow") or by pushing a tag like v1.0. The apps appear as downloads
+# on the run's page. No AI model is packed in: the apps download them on first use.
+name: build-apps
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest      # Apple silicon
+            fetch: python fetch.py --no-models
+          - os: windows-latest
+            fetch: python fetch.py --no-models --cuda   # NVIDIA GPUs used when present, CPU otherwise
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: ${{ matrix.fetch }}
+      - run: python package.py
+      - name: Zip (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/Steadyframe.app Steadyframe-macOS.zip
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/Steadyframe -DestinationPath Steadyframe-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Steadyframe-${{ runner.os }}
+          path: Steadyframe-*.zip

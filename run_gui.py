@@ -1,0 +1,200 @@
+"""Steadyframe window: add clips, pick frame rate / upscale / format, render. Models download on first use."""
+import queue
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+from steadyframe import models
+from steadyframe.media import CODECS
+from steadyframe.render import Settings, device, process
+
+RATES = ["Same as source", "24", "25", "30", "48", "50", "60", "Custom…"]
+UPSCALERS = {"SPAN": "span", "Nomos2": "nomos"}
+UPSCALER_NOTES = {
+    "span": "SPAN: fast. Works at 2× and 4×.",
+    "nomos": "Nomos2: slower than SPAN. Works at 4× (2× is made from 4×).",
+}
+TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Steadyframe")
+        self.minsize(620, 520)
+        self.events = queue.Queue()
+        self.stop = False
+        self.worker = None
+
+        pad = dict(padx=10, pady=4)
+        f = ttk.Frame(self, padding=10)
+        f.pack(fill="both", expand=True)
+        f.columnconfigure(1, weight=1)
+
+        ttk.Label(f, text="Clips").grid(row=0, column=0, sticky="nw", **pad)
+        self.clips = tk.Listbox(f, height=6, selectmode="extended")
+        self.clips.grid(row=0, column=1, sticky="nsew", **pad)
+        b = ttk.Frame(f)
+        b.grid(row=0, column=2, sticky="n")
+        ttk.Button(b, text="Add…", command=self.add).pack(fill="x")
+        ttk.Button(b, text="Remove", command=self.remove).pack(fill="x", pady=4)
+
+        ttk.Label(f, text="Frame rate").grid(row=1, column=0, sticky="w", **pad)
+        r = ttk.Frame(f)
+        r.grid(row=1, column=1, sticky="w", **pad)
+        self.rate = ttk.Combobox(r, values=RATES, state="readonly", width=16)
+        self.rate.current(0)
+        self.rate.pack(side="left")
+        self.custom = tk.StringVar(value="120")
+        self.custom_entry = ttk.Entry(r, textvariable=self.custom, width=8)
+        self.custom_label = ttk.Label(r, text="fps (1–240)")
+        self.rate.bind("<<ComboboxSelected>>", lambda e: self.sync())
+
+        ttk.Label(f, text="Slow motion").grid(row=2, column=0, sticky="w", **pad)
+        self.slow = ttk.Combobox(f, values=["Off", "½ speed", "¼ speed"], state="readonly", width=16)
+        self.slow.current(0)
+        self.slow.grid(row=2, column=1, sticky="w", **pad)
+
+        ttk.Label(f, text="AI upscale").grid(row=3, column=0, sticky="w", **pad)
+        u = ttk.Frame(f)
+        u.grid(row=3, column=1, sticky="w", **pad)
+        self.upscale = ttk.Combobox(u, values=["Off", "2×", "4×"], state="readonly", width=8)
+        self.upscale.current(0)
+        self.upscale.pack(side="left")
+        self.upscaler = ttk.Combobox(u, values=list(UPSCALERS), state="readonly", width=10)
+        self.upscaler.current(0)
+        for w in (self.upscale, self.upscaler):
+            w.bind("<<ComboboxSelected>>", lambda e: self.sync())
+        self.note = ttk.Label(f, wraplength=440, foreground="gray")
+        self.note.grid(row=4, column=1, columnspan=2, sticky="w", padx=10)
+
+        ttk.Label(f, text="Format").grid(row=5, column=0, sticky="w", **pad)
+        self.codec = ttk.Combobox(f, values=[v[0] for v in CODECS.values()], state="readonly", width=36)
+        self.codec.current(1)
+        self.codec.grid(row=5, column=1, sticky="w", **pad)
+
+        ttk.Label(f, text="Save to").grid(row=6, column=0, sticky="w", **pad)
+        self.folder = tk.StringVar(value="")
+        o = ttk.Frame(f)
+        o.grid(row=6, column=1, columnspan=2, sticky="ew", **pad)
+        ttk.Label(o, textvariable=self.folder_label_var()).pack(side="left")
+        ttk.Button(o, text="Choose…", command=self.choose).pack(side="right")
+
+        self.go = ttk.Button(f, text="Render", command=self.start)
+        self.go.grid(row=7, column=1, sticky="w", **pad)
+        self.bar = ttk.Progressbar(f, maximum=1.0)
+        self.bar.grid(row=8, column=0, columnspan=3, sticky="ew", **pad)
+        self.log = tk.Text(f, height=8, state="disabled", wrap="word")
+        self.log.grid(row=9, column=0, columnspan=3, sticky="nsew", **pad)
+        f.rowconfigure(9, weight=1)
+
+        dev = device().type
+        self.say({"cuda": "Using the NVIDIA GPU.", "mps": "Using the Apple GPU.",
+                  "cpu": "No supported GPU found: running on the CPU (slow, mostly for upscaling)."}[dev])
+        if models.missing():
+            self.say(f"AI models are downloaded on first use into {models.models_dir()}")
+        self.sync()
+        self.after(100, self.pump)
+
+    def folder_label_var(self):
+        self._fl = tk.StringVar()
+        self.folder.trace_add("write", lambda *_: self._fl.set(self.folder.get() or "Next to each original (…_steadyframe)"))
+        self._fl.set("Next to each original (…_steadyframe)")
+        return self._fl
+
+    def sync(self):
+        custom = self.rate.get() == "Custom…"
+        for w in (self.custom_entry, self.custom_label):
+            (w.pack(side="left", padx=4) if custom else w.pack_forget())
+        up = self.upscale.get() != "Off"
+        (self.upscaler.pack(side="left", padx=6) if up else self.upscaler.pack_forget())
+        self.note.config(text=f"{UPSCALER_NOTES[UPSCALERS[self.upscaler.get()]]} {TIP}" if up else "")
+
+    def add(self):
+        for p in filedialog.askopenfilenames(title="Add clips", filetypes=[
+                ("Video", "*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.mxf"), ("All files", "*.*")]):
+            self.clips.insert("end", p)
+
+    def remove(self):
+        for i in reversed(self.clips.curselection()):
+            self.clips.delete(i)
+
+    def choose(self):
+        d = filedialog.askdirectory(title="Save results to")
+        if d:
+            self.folder.set(d)
+
+    def settings(self):
+        r = self.rate.get()
+        fps = None
+        if r == "Custom…":
+            fps = float(self.custom.get().replace(",", "."))
+            if not 1 <= fps <= 240:
+                raise ValueError("Custom frame rate must be between 1 and 240.")
+        elif r != RATES[0]:
+            fps = float(r)
+        codec = list(CODECS)[self.codec.current()]
+        up = {"Off": 1, "2×": 2, "4×": 4}[self.upscale.get()]
+        return Settings(out_fps=fps, slow=[1, 2, 4][self.slow.current()], upscale=up,
+                        upscaler=UPSCALERS[self.upscaler.get()], codec=codec,
+                        folder=Path(self.folder.get()) if self.folder.get() else None)
+
+    def start(self):
+        if self.worker:
+            self.stop = True
+            self.go.config(text="Stopping…")
+            return
+        clips = list(self.clips.get(0, "end"))
+        if not clips:
+            messagebox.showinfo("Steadyframe", "Add a clip first.")
+            return
+        try:
+            s = self.settings()
+        except ValueError as e:
+            messagebox.showerror("Steadyframe", str(e))
+            return
+        self.stop = False
+        self.go.config(text="Stop")
+        self.worker = threading.Thread(target=self.run, args=(clips, s), daemon=True)
+        self.worker.start()
+
+    def run(self, clips, s):
+        for n, c in enumerate(clips):
+            try:
+                def prog(stage, p, n=n):
+                    self.events.put(("bar", (n + (0.15 * p if stage == "analyse" else 0.15 + 0.85 * p)) / len(clips)))
+                process(c, s, prog, lambda m: self.events.put(("log", m)), lambda: self.stop)
+            except Exception as e:  # shown to the user; next clip goes on
+                self.events.put(("log", f"{Path(c).name}: {e}"))
+            if self.stop:
+                break
+        self.events.put(("done", None))
+
+    def pump(self):
+        while not self.events.empty():
+            kind, v = self.events.get()
+            if kind == "bar":
+                self.bar["value"] = v
+            elif kind == "log":
+                self.say(v)
+            else:
+                self.worker = None
+                self.go.config(text="Render")
+                self.bar["value"] = 0
+        self.after(100, self.pump)
+
+    def say(self, m):
+        self.log.config(state="normal")
+        self.log.insert("end", m + "\n")
+        self.log.see("end")
+        self.log.config(state="disabled")
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 1 and not sys.argv[1].startswith("-psn"):  # arguments: run as the command line tool
+        from steadyframe.__main__ import main
+        main()
+    else:
+        App().mainloop()

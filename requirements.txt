@@ -1,0 +1,4 @@
+# torch is installed by fetch.py (it picks the CUDA build when an NVIDIA GPU is present)
+torch>=2.2
+numpy>=1.24
+static-ffmpeg>=2.5
