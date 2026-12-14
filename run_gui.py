@@ -1,4 +1,5 @@
 """TrueCadence window: add clips, pick frame rate / upscale / format, render. Models download on first use."""
+import json
 import queue
 import threading
 import tkinter as tk
@@ -17,6 +18,7 @@ UPSCALER_NOTES = {
 }
 SENS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0]
 SENS_LABELS = ["0.5×", "0.75×", "Default", "1.25×", "1.5×", "1.75×", "2×", "2.5×", "3×", "4×"]
+PREFS = models.models_dir().parent / "truecadence_settings.json"  # last settings, presets, start preset
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
 
@@ -90,24 +92,101 @@ class App(tk.Tk):
         ttk.Label(f, text="Higher finds smaller repeats and timing slips; lower fixes only obvious ones.",
                   foreground="gray").grid(row=8, column=1, columnspan=2, sticky="w", padx=10)
 
+        ttk.Label(f, text="Preset").grid(row=9, column=0, sticky="w", **pad)
+        pr = ttk.Frame(f)
+        pr.grid(row=9, column=1, columnspan=2, sticky="w", **pad)
+        self.preset = ttk.Combobox(pr, state="readonly", width=20)
+        self.preset.pack(side="left")
+        self.preset.bind("<<ComboboxSelected>>", lambda e: self.use_preset())
+        ttk.Button(pr, text="Save as…", command=self.save_preset).pack(side="left", padx=4)
+        ttk.Button(pr, text="Delete", command=self.delete_preset).pack(side="left")
+        self.start_with = tk.BooleanVar()
+        ttk.Checkbutton(pr, text="Open with this preset", variable=self.start_with,
+                        command=self.set_start).pack(side="left", padx=8)
+
         g = ttk.Frame(f)
-        g.grid(row=9, column=1, columnspan=2, sticky="ew", **pad)
-        self.go = ttk.Button(g, text="Render", command=self.start)
+        g.grid(row=12, column=1, columnspan=2, sticky="ew", **pad)
+        self.go = ttk.Button(g, text="Render", command=self.start)  # the selected clips, or all when none is selected
         self.go.pack(side="left")
         ttk.Button(g, text="Install DaVinci Resolve script", command=self.install_resolve).pack(side="right")
         self.bar = ttk.Progressbar(f, maximum=1.0)
-        self.bar.grid(row=10, column=0, columnspan=3, sticky="ew", **pad)
+        self.bar.grid(row=13, column=0, columnspan=3, sticky="ew", **pad)
         self.log = tk.Text(f, height=8, state="disabled", wrap="word")
-        self.log.grid(row=11, column=0, columnspan=3, sticky="nsew", **pad)
-        f.rowconfigure(11, weight=1)
+        self.log.grid(row=14, column=0, columnspan=3, sticky="nsew", **pad)
+        f.rowconfigure(14, weight=1)
 
         dev = device().type
         self.say({"cuda": "Using the NVIDIA GPU.", "mps": "Using the Apple GPU.",
                   "cpu": "No supported GPU found: running on the CPU (slow, mostly for upscaling)."}[dev])
         if models.missing():
             self.say(f"AI models are downloaded on first use into {models.models_dir()}")
-        self.sync()
+        for w in (self.slow, self.codec, self.sens):
+            w.bind("<<ComboboxSelected>>", lambda e: self.sync())
+        self.folder.trace_add("write", lambda *_: self.sync())
+        self.prefs = load_prefs()
+        start = self.prefs["presets"].get(self.prefs.get("start"))
+        self.set_state(start if start is not None else self.prefs["last"])
+        self.refresh_presets()
+        self.protocol("WM_DELETE_WINDOW", self.close)
         self.after(100, self.pump)
+
+    # Settings: the last ones are remembered; presets are named copies; one preset can be what the window opens with.
+    def state(self):
+        return {"rate": self.rate.get(), "custom": self.custom.get(), "slow": self.slow.get(),
+                "upscale": self.upscale.get(), "upscaler": self.upscaler.get(), "codec": self.codec.get(),
+                "folder": self.folder.get(), "sensitivity": self.sens.get()}
+
+    def set_state(self, d):
+        for key, box in (("rate", self.rate), ("slow", self.slow), ("upscale", self.upscale),
+                         ("upscaler", self.upscaler), ("codec", self.codec), ("sensitivity", self.sens)):
+            if d.get(key) in box["values"]:
+                box.set(d[key])
+        self.custom.set(d.get("custom", self.custom.get()))
+        self.folder.set(d.get("folder", self.folder.get()))
+        self.sync()
+
+    def refresh_presets(self):
+        names = sorted(self.prefs["presets"], key=str.lower)
+        self.preset["values"] = names
+        now = next((n for n in names if self.prefs["presets"][n] == self.state()), "")
+        self.preset.set(now)
+        self.start_with.set(bool(now) and self.prefs.get("start") == now)
+
+    def use_preset(self):
+        self.set_state(self.prefs["presets"][self.preset.get()])
+        self.refresh_presets()
+
+    def save_preset(self):
+        from tkinter import simpledialog
+        name = simpledialog.askstring("Save preset", "Name for these settings (an existing name is replaced):",
+                                      initialvalue=self.preset.get(), parent=self)
+        if name and name.strip():
+            self.prefs["presets"][name.strip()] = self.state()
+            save_prefs(self.prefs)
+            self.refresh_presets()
+
+    def delete_preset(self):
+        name = self.preset.get()
+        if name in self.prefs["presets"] and messagebox.askyesno("TrueCadence", f"Delete the preset “{name}”?"):
+            del self.prefs["presets"][name]
+            if self.prefs.get("start") == name:
+                self.prefs["start"] = None
+            save_prefs(self.prefs)
+            self.refresh_presets()
+
+    def set_start(self):
+        name = self.preset.get()
+        if not name:
+            self.start_with.set(False)
+            messagebox.showinfo("TrueCadence", "Pick or save a preset first.")
+            return
+        self.prefs["start"] = name if self.start_with.get() else None
+        save_prefs(self.prefs)
+
+    def close(self):
+        self.prefs["last"] = self.state()
+        save_prefs(self.prefs)
+        self.destroy()
 
     def folder_label_var(self):
         self._fl = tk.StringVar()
@@ -116,6 +195,8 @@ class App(tk.Tk):
         return self._fl
 
     def sync(self):
+        if hasattr(self, "prefs"):
+            self.refresh_presets()
         custom = self.rate.get() == "Custom…"
         for w in (self.custom_entry, self.custom_label):
             (w.pack(side="left", padx=4) if custom else w.pack_forget())
@@ -169,12 +250,15 @@ class App(tk.Tk):
             self.stop = True
             self.go.config(text="Stopping…")
             return
-        clips = list(self.clips.get(0, "end"))
+        sel = self.clips.curselection()  # selected clips only; none selected = all of them
+        clips = [self.clips.get(i) for i in sel] if sel else list(self.clips.get(0, "end"))
         if not clips:
             messagebox.showinfo("TrueCadence", "Add a clip first.")
             return
         try:
             s = self.settings()
+            self.prefs["last"] = self.state()
+            save_prefs(self.prefs)
         except ValueError as e:
             messagebox.showerror("TrueCadence", str(e))
             return
@@ -213,6 +297,20 @@ class App(tk.Tk):
         self.log.insert("end", m + "\n")
         self.log.see("end")
         self.log.config(state="disabled")
+
+
+def load_prefs():
+    try:
+        p = json.loads(PREFS.read_text())
+    except (OSError, ValueError):
+        p = {}
+    return {"last": p.get("last", {}), "presets": p.get("presets", {}), "start": p.get("start")}
+
+
+def save_prefs(p):
+    tmp = PREFS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(p, indent=1, ensure_ascii=False))
+    tmp.replace(PREFS)  # never leave a half-written file
 
 
 if __name__ == "__main__":

@@ -137,6 +137,33 @@ local win = disp:AddWindow({ ID = "SF", WindowTitle = "TrueCadence", Geometry = 
 local w = win:GetItems()
 for id, list in pairs(LISTS) do for _, e in ipairs(list) do w[id]:AddItem(e[1]) end end
 w.sens.CurrentIndex = 2
+-- The last settings used come back next time (a small text file in the user's home folder).
+local PREFS = (os.getenv("APPDATA") or os.getenv("HOME") or ".") .. (os.getenv("APPDATA") and "\\TrueCadence-resolve.txt" or "/.truecadence-resolve")
+local function remembered()
+    local ids = {}
+    for id in pairs(LISTS) do if id ~= "look" then ids[#ids + 1] = id end end
+    return ids
+end
+do
+    local h = io.open(PREFS, "r")
+    if h then
+        for line in h:lines() do
+            local k, v = line:match("^(%w+)=(.*)$")
+            if k == "custom" then w.custom.Text = v
+            elseif k and LISTS[k] and k ~= "look" and tonumber(v) and LISTS[k][tonumber(v) + 1] then w[k].CurrentIndex = tonumber(v)
+            elseif k and MAC then for _, c in ipairs(CHECKS) do if c[1] == k then w[k].Checked = v == "1" end end end
+        end
+        h:close()
+    end
+end
+local function remember()
+    local h = io.open(PREFS, "w")
+    if not h then return end
+    for _, id in ipairs(remembered()) do h:write(id, "=", w[id].CurrentIndex, "\n") end
+    h:write("custom=", w.custom.Text, "\n")
+    if MAC then for _, c in ipairs(CHECKS) do h:write(c[1], "=", w[c[1]].Checked and "1" or "0", "\n") end end
+    h:close()
+end
 local function sync()
     w.custom.Enabled = FPS[w.fps.CurrentIndex + 1][2] == "custom"
     w.upscaler.Enabled = w.upscale.CurrentIndex > 0
@@ -294,6 +321,7 @@ end
 
 function win.On.go.Clicked()
     if state ~= "settings" then return end
+    remember()
     local function pick(id) return LISTS[id][w[id].CurrentIndex + 1] end
     local fps = pick("fps")[2]
     if fps == "custom" then

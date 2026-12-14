@@ -122,7 +122,9 @@ setting, and rebuilding the stretch by hand (above) is the fix.
 
 These pictures are of **TrueCadence for Mac**, which has every option. The window in this repository
 (`run_gui.py`) is simpler: it has frame rate, slow motion, upscale, format, folder and sensitivity, and the
-rebuild and keep options are on the command line. The effects under **Advanced** are Mac only.
+rebuild and keep options are on the command line. The effects under **Advanced** are Mac only. Its **Render** does the clips selected in its list, or all of them when none is selected. Both windows
+remember the last settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
+`truecadence_settings.json` next to the `models` folder. The Resolve script remembers its last settings too.
 
 ![TrueCadence main window](docs/app_window.png)
 
@@ -141,9 +143,13 @@ rebuild and keep options are on the command line. The effects under **Advanced**
   fifth of a frame.
 - **Conversion · all clips**: frame rate (keep, a preset or custom 1–240 fps), AI upscale (SPAN, Nomos2 or Apple;
   2× or 4×), speed (normal, ½ or ¼ slow motion).
+- **Preset** (top of Conversion): every setting is remembered between launches. Save the current settings under a
+  name, switch between saved presets, choose which one the app opens with (else the last settings used), delete one,
+  or reset everything to factory.
 - **Advanced**: closed by default; the number shows how many options are on.
 - **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**.
-- **Batch** (bottom): every clip you dropped in, with **Render batch** to do them all.
+- **Batch** (bottom): every clip you dropped in. **Render selected** renders the clips selected there (⌘-click or
+  ⇧-click to select more); **Render all waiting** does every clip.
 
 <img src="docs/app_settings.png" width="320" align="right" alt="Settings panel with Advanced open">
 
