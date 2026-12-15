@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from .effects import grid, sample
 
 # The checks. Background: do the frames agree on it? Shape, colour: is the cut-out the same in both real frames?
-# Measured on 23 frames of the city demo, 8 hand-made scenes, 50 random ones and a real shot with a moving camera.
+# Set from the city demo, a few hand-made scenes and one real shot with a moving camera.
 AGREE, SHAPE, COLOUR = 0.02, 0.24, 0.10
 
 

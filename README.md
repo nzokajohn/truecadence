@@ -26,8 +26,9 @@ Smoothness check: 161 uneven frames before, 0 after. Full quality:
 clip after TrueCadence, with 9 new frames between every two real ones. Full quality, first at real speed, then 4× slower with
 every frame of the 240 shown: [city_compare.mp4](docs/city_compare.mp4). The files themselves:
 [city_24fps.mp4](docs/city_24fps.mp4) and [city_240fps.mp4](docs/city_240fps.mp4) (at real speed, 240 fps needs a screen
-that can show it). Made with `--fps 240`; 855 new frames took 26 s on an Apple M-series Mac. Against the same scene
-drawn at a true 240 fps the result measures 35 dB on average. The last few frames of a clip hold the last picture: there is
+that can show it). Made with `--fps 240 --layers`: [Separate moving subjects](#separate-moving-subjects-experimental) keeps the
+windows clean around the ball. 855 new frames took 15 minutes on an Apple M-series Mac, against 26 s without that option.
+Against the same scene drawn at a true 240 fps the result measures 36.0 dB on average, 35.4 without it. The last few frames of a clip hold the last picture: there is
 nothing after it to move toward.*
 
 ![Timing fix and frame-rate conversion](docs/timing.png)
@@ -245,8 +246,8 @@ frames. Everywhere else the new frame stays as it was, so on many shots nothing 
 solid subject over a background that moves evenly; on noisy scenes it rarely stepped in, and on a real shot with a moving
 camera not at all.
 
-It is slow. The 960×540 demo took about 3.5× as long in the Mac app; a busy 1080p shot can take 15× or more, and the
-Python version is slower still. Try it with **Test from here** first.
+It is slow. The 960×540 demo took 15 minutes instead of 26 s with the Python version on an Apple M-series Mac, and 54 s
+instead of 16 s in the Mac app. A 1080p shot took about 17× as long in the Mac app, with nothing changed. Try it with **Test from here** first.
 
 For the result of Remove banding to keep its fine steps, save as ProRes: H.264 is 8-bit, and HEVC is 10-bit only when the
 source is.
@@ -329,6 +330,8 @@ transparency (alpha), and the warning for on-screen text that changes.
 - **Film grain**: colourless grain on the final picture, from 16mm to 65/70mm.
 - **Play safe on risky frames**: where a new frame would likely smear (fast hands, morphing), the nearest real frame
   is used instead. Risky frames are marked red on the graph either way.
+- **Separate moving subjects** (experimental): less smear around a fast subject; not for clips with transparency. See
+  [above](#separate-moving-subjects-experimental).
 - **Trim still start and end**: cuts frames that stand still at the very start and end, keeping one.
 - **Remove banding**: smooths steps in skies and soft gradients of 8-bit footage.
 - **Match look to a reference clip**: matches colour and exposure of every clip to the one you pick.
