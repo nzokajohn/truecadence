@@ -1,13 +1,18 @@
 """TrueCadence window: add clips, pick frame rate / upscale / format, render. Models download on first use."""
 import json
+import os
 import queue
+import shutil
+import subprocess
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from dataclasses import replace
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from truecadence import models
-from truecadence.media import CODECS
+from truecadence.media import CODECS, probe
 from truecadence.render import Settings, device, process
 
 RATES = ["Same as source", "24", "25", "30", "48", "50", "60", "Custom…"]
@@ -109,6 +114,12 @@ class App(tk.Tk):
         g.grid(row=12, column=1, columnspan=2, sticky="ew", **pad)
         self.go = ttk.Button(g, text="Render", command=self.start)  # the selected clips, or all when none is selected
         self.go.pack(side="left")
+        self.test = ttk.Button(g, text="Test 3 seconds…", command=self.start_test)
+        self.test.pack(side="left", padx=6)
+        self.check = ttk.Button(g, text="Frames to check…", command=self.review, state="disabled")
+        self.check.pack(side="left")
+        self.results = {}  # clip -> (settings, result) of its last whole render, for the review list
+        self.real = {}     # clip -> source positions where the user wants the real frame
         ttk.Button(g, text="Install DaVinci Resolve script", command=self.install_resolve).pack(side="right")
         self.bar = ttk.Progressbar(f, maximum=1.0)
         self.bar.grid(row=13, column=0, columnspan=3, sticky="ew", **pad)
@@ -160,7 +171,6 @@ class App(tk.Tk):
         self.refresh_presets()
 
     def save_preset(self):
-        from tkinter import simpledialog
         name = simpledialog.askstring("Save preset", "Name for these settings (an existing name is replaced):",
                                       initialvalue=self.preset.get(), parent=self)
         if name and name.strip():
@@ -267,13 +277,68 @@ class App(tk.Tk):
                         folder=Path(self.folder.get()) if self.folder.get() else None,
                         sensitivity=SENS[self.sens.current()])
 
-    def start(self):
+    def start_test(self):
+        """About 3 seconds of one clip with the settings as they are now, opened in the default player."""
+        sel = self.clips.curselection() or ((0,) if self.clips.size() == 1 else ())
+        if self.worker or len(sel) != 1:
+            if not self.worker:
+                messagebox.showinfo("TrueCadence", "Select one clip for the test.")
+            return
+        at = simpledialog.askfloat("Test 3 seconds", "Start at (seconds into the clip):", initialvalue=0.0, minvalue=0.0, parent=self)
+        if at is not None:
+            self.start([self.clips.get(sel[0])], at)
+
+    def review(self):
+        """New frames that may ghost: look at each, tick where the nearest real frame should be used, render again."""
+        sel = [self.clips.get(i) for i in self.clips.curselection()]
+        clip = next((c for c in sel + list(self.results) if c in self.results and self.results[c].risky), None)
+        if clip is None or self.worker:
+            return
+        risky, chosen = self.results[clip].risky, self.real.get(clip, set())
+        w = tk.Toplevel(self)
+        w.title(f"Frames to check: {Path(clip).name}")
+        ttk.Label(w, wraplength=620, text="New frames that may ghost. Click a line to see the frame and to mark it: at marked "
+                                          "lines the nearest real frame is used in the next render.").pack(padx=10, pady=8, anchor="w")
+        row = ttk.Frame(w)
+        row.pack(padx=10, fill="both", expand=True)
+        box = tk.Listbox(row, selectmode="multiple", exportselection=False, width=26, height=14)
+        bar = ttk.Scrollbar(row, command=box.yview)
+        box.config(yscrollcommand=bar.set)
+        box.pack(side="left", fill="y")
+        bar.pack(side="left", fill="y")
+        pic = ttk.Label(row)
+        pic.pack(side="left", padx=10)
+        for i, (_, at, score, _) in enumerate(risky):
+            box.insert("end", f"Frame {at:.1f}   {score * 100:.1f}% unsure")
+            if at in chosen:
+                box.selection_set(i)
+
+        def show(i):
+            pic.image = tk.PhotoImage(data=risky[i][3])
+            pic.config(image=pic.image)
+        box.bind("<ButtonRelease-1>", lambda e: show(box.nearest(e.y)))
+        box.bind("<KeyRelease>", lambda e: show(box.index("active")))
+        show(0)
+
+        def again():
+            # Choices on this list replace the old ones; the next render lists the marked frames again.
+            self.real[clip] = {risky[i][1] for i in box.curselection()}
+            w.destroy()
+            self.start([clip])
+        b = ttk.Frame(w)
+        b.pack(padx=10, pady=10, fill="x")
+        ttk.Button(b, text="Mark all", command=lambda: box.selection_set(0, "end")).pack(side="left")
+        ttk.Button(b, text="Clear", command=lambda: box.selection_clear(0, "end")).pack(side="left", padx=4)
+        ttk.Button(b, text="Render again with these", command=again).pack(side="right")
+        self.review_window = w
+
+    def start(self, clips=None, test_at=None):
         if self.worker:
             self.stop = True
             self.go.config(text="Stopping…")
             return
         sel = self.clips.curselection()  # selected clips only; none selected = all of them
-        clips = [self.clips.get(i) for i in sel] if sel else list(self.clips.get(0, "end"))
+        clips = clips or [self.clips.get(i) for i in sel] if sel else list(self.clips.get(0, "end"))
         if not clips:
             messagebox.showinfo("TrueCadence", "Add a clip first.")
             return
@@ -286,20 +351,27 @@ class App(tk.Tk):
             return
         self.stop = False
         self.go.config(text="Stop")
-        self.worker = threading.Thread(target=self.run, args=(clips, s), daemon=True)
+        self.worker = threading.Thread(target=self.run, args=(clips, s, test_at), daemon=True)
         self.worker.start()
 
-    def run(self, clips, s):
+    def run(self, clips, s, test_at=None):
+        done = 0
         for n, c in enumerate(clips):
             try:
                 def prog(stage, p, n=n):
                     self.events.put(("bar", (n + (0.15 * p if stage == "analyse" else 0.15 + 0.85 * p)) / len(clips)))
-                process(c, s, prog, lambda m: self.events.put(("log", m)), lambda: self.stop)
+                one = replace(s, real_frames=tuple(self.real.get(c, ())))
+                if test_at is not None:
+                    fps = probe(Path(c)).fps
+                    one = replace(one, section=(round(test_at * fps), round((test_at + 3) * fps) - 1))
+                r = process(c, one, prog, lambda m: self.events.put(("log", m)), lambda: self.stop)
+                done += 1
+                self.events.put(("test", r) if test_at is not None else ("result", (c, r)))
             except Exception as e:  # shown to the user; next clip goes on
                 self.events.put(("log", f"{Path(c).name}: {e}"))
             if self.stop:
                 break
-        self.events.put(("done", None))
+        self.events.put(("done", None if self.stop or test_at is not None else (done, len(clips))))
 
     def pump(self):
         while not self.events.empty():
@@ -308,8 +380,16 @@ class App(tk.Tk):
                 self.bar["value"] = v
             elif kind == "log":
                 self.say(v)
+            elif kind == "result":
+                self.results[v[0]] = v[1]
+            elif kind == "test":
+                open_file(v.output)
             else:
                 self.worker = None
+                self.check.config(state="normal" if any(r.risky for r in self.results.values()) else "disabled")
+                if v and self.focus_displayof() is None:  # the window isn't in front: say it's done
+                    notify(f"{v[0]} of {v[1]} clips done")
+                    self.bell()
                 self.go.config(text="Render")
                 self.bar["value"] = 0
         self.after(100, self.pump)
@@ -319,6 +399,21 @@ class App(tk.Tk):
         self.log.insert("end", m + "\n")
         self.log.see("end")
         self.log.config(state="disabled")
+
+
+def open_file(path):
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)], stderr=subprocess.DEVNULL)
+
+
+def notify(text):
+    """System notice that the batch is finished (macOS, Linux; on Windows the bell and the taskbar do it)."""
+    cmd = (["osascript", "-e", f'display notification "{text}" with title "TrueCadence" sound name "Glass"']
+           if sys.platform == "darwin" else ["notify-send", "TrueCadence", text])
+    if sys.platform != "win32" and shutil.which(cmd[0]):
+        subprocess.Popen(cmd, stderr=subprocess.DEVNULL)
 
 
 def load_prefs():
@@ -336,7 +431,6 @@ def save_prefs(p):
 
 
 if __name__ == "__main__":
-    import sys
     if len(sys.argv) > 1 and not sys.argv[1].startswith("-psn"):  # arguments: run as the command line tool
         from truecadence.__main__ import main
         main()

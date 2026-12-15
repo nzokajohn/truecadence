@@ -26,6 +26,7 @@ class Analysis:
     brightness: list = field(default_factory=list)
     ncc: list = field(default_factory=lambda: [1.0])        # layout correlation with the previous frame
     skip_diff: list = field(default_factory=lambda: [0.0])  # gray difference of frame i against i-2
+    subject: list = field(default_factory=list)              # (x, y) centre of what moves in front of a still background
 
 
 def _round(x):  # Swift .rounded(): half away from zero
@@ -139,12 +140,65 @@ def histogram(px):
     return np.bincount(px.ravel() >> 3, minlength=32) / px.size
 
 
-def analyze(info: ClipInfo, progress=lambda p: None, cancel=lambda: False) -> Analysis:
+class SubjectTracker:
+    """Where the moving subject is, when the camera stands still: the background is the median of 9 frames around
+    (every 4th, up to 16 each way, never across a big change), the subject is what differs from it, its place the
+    weighted centre of that. Precise to a fraction of a pixel even for a subject a few pixels wide, which the 8 px
+    blocks can't follow. (nan, nan) = no such subject in this frame."""
+    REACH, EVERY = 16, 4
+
+    def __init__(self):
+        self.seg, self.first, self.done, self.out = [], 0, 0, []  # frames of this stretch, kept 2 x REACH back
+        self.begin = 0
+
+    def add(self, g, new_stretch):
+        if new_stretch:
+            self.flush()
+        self.seg.append(g)
+        # Wait for the frames ahead (and, at the start of a stretch, for a full set of 9).
+        while max(self.done + self.REACH, self.begin + 2 * self.REACH + self.EVERY) < self.first + len(self.seg):
+            self._place()
+
+    def flush(self):
+        while self.done < self.first + len(self.seg):
+            self._place()
+        self.seg, self.first, self.begin = [], self.done, self.done
+
+    def _place(self):
+        k, lo, hi = self.done, self.first, self.first + len(self.seg) - 1
+        idx = [i for i in range(k - self.REACH, k + self.REACH + 1, self.EVERY) if lo <= i <= hi]
+        # Near an end of the stretch the window moves inward, so the background always rests on 9 frames.
+        while len(idx) < 9 and idx[-1] + self.EVERY <= hi:
+            idx.append(idx[-1] + self.EVERY)
+        while len(idx) < 9 and idx[0] - self.EVERY >= lo:
+            idx.insert(0, idx[0] - self.EVERY)
+        self.done += 1
+        if len(idx) < 9:
+            self.out.append((math.nan, math.nan, 0.0))
+        else:
+            cur = self.seg[k - lo].astype(np.int16)
+            bg = np.partition(np.stack([self.seg[i - lo] for i in idx]), 4, axis=0)[4].astype(np.int16)
+            w = np.maximum(np.abs(cur - bg) - 8, 0).astype(np.float64)
+            mass, share = float(w.sum()), float((w > 0).mean())
+            if mass < 60 or share > 0.15:  # nothing there, or the whole picture moves
+                self.out.append((math.nan, math.nan, 0.0))
+            else:
+                ys, xs = np.arange(w.shape[0]), np.arange(w.shape[1])
+                self.out.append((float((w.sum(0) * xs).sum() / mass), float((w.sum(1) * ys).sum() / mass), mass))
+        drop = self.done - 2 * self.REACH - self.EVERY - self.first
+        if drop > 0:
+            del self.seg[:drop]
+            self.first += drop
+
+
+def analyze(info: ClipInfo, progress=lambda p: None, cancel=lambda: False, every=1) -> Analysis:
+    """every: read only every n-th frame (checking a result that has n times the source's frames)."""
     w = ANALYSIS_WIDTH
     h = max(32, _round(w * info.height / info.width / 2) * 2)
-    dec = gray_frames(info, w, h)
+    dec = gray_frames(info, w, h, every)
     a = Analysis(info)
     prev = prev2 = prev_hist = prev_back = None
+    track = SubjectTracker()
     try:
         while (data := dec.read()) is not None:
             if cancel():
@@ -164,6 +218,7 @@ def analyze(info: ClipInfo, progress=lambda p: None, cancel=lambda: False) -> An
                 bc = float(np.sqrt(prev_hist * hist).sum())
                 a.hist_dist.append(math.sqrt(max(0.0, 1 - bc)))
                 a.skip_diff.append(0.0 if prev2 is None else float(np.abs(prev2.astype(np.int16) - cur).mean()))
+            track.add(cur, a.count > 0 and (a.hist_dist[-1] > 0.2 or a.diff[-1] > 15))
             prev2, prev, prev_hist = prev, cur, hist
             a.count += 1
             if a.count % 8 == 0:
@@ -171,6 +226,8 @@ def analyze(info: ClipInfo, progress=lambda p: None, cancel=lambda: False) -> An
     finally:
         dec.close()
     a.ratio.append(math.nan)
+    track.flush()
+    a.subject = track.out
     if a.count < 2:
         raise RuntimeError("Clip has fewer than 2 frames.")
     progress(1.0)

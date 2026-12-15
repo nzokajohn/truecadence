@@ -53,6 +53,34 @@ class ClipInfo:
     bit_depth: int
     color_tags: list = field(default_factory=list)
     color_label: str = ""
+    variable: bool = False  # variable frame rate: read onto a steady `fps` clock by its time stamps
+
+
+STANDARD_RATES = [(24000 / 1001, "24000/1001"), (24, "24"), (25, "25"), (30000 / 1001, "30000/1001"), (30, "30"),
+                  (48, "48"), (50, "50"), (60000 / 1001, "60000/1001"), (60, "60"), (90, "90"), (100, "100"),
+                  (120000 / 1001, "120000/1001"), (120, "120"), (240, "240")]
+
+
+def variable_rate(times):
+    """(fps, rational) of the steady clock for frame times (s) that aren't evenly spaced, or None if they are.
+    The clock is the usual frame spacing, or the shortest one when a good share of the clip runs faster."""
+    t = sorted(set(times))
+    d = [b - a for a, b in zip(t, t[1:])][:-1]  # the last frame's spacing is often odd
+    if len(d) < 8:
+        return None
+    s = sorted(d)
+    mid, fast = s[len(s) // 2], s[len(s) // 10]
+    if mid <= 0 or sum(abs(v - mid) > 0.25 * mid for v in d) == 0:
+        return None
+    step = fast if 0 < fast < 0.6 * mid else mid
+    near = [v for v in d if abs(v - step) <= 0.25 * step]
+    fps = min(240.0, len(near) / sum(near))
+    best = min(STANDARD_RATES, key=lambda r: abs(r[0] - fps))
+    return best if abs(best[0] - fps) < 0.03 * fps else (round(fps, 3), str(round(fps, 3)))
+
+
+def frame_filter(info, chain):
+    return f"fps={info.fps_rational},{chain}" if info.variable else chain
 
 
 def probe(path) -> ClipInfo:
@@ -79,6 +107,17 @@ def probe(path) -> ClipInfo:
             break
     duration = float(v.get("duration") or fmt.get("duration") or 0)
     frames = int(v.get("nb_frames") or 0) or round(duration * fps)
+    # Phones and screen recorders space frames unevenly. Average and nominal rate then differ; only then is every
+    # time stamp read (a pass over the file, no decoding).
+    variable = False
+    avg, nominal = parse_rate(v.get("avg_frame_rate")), parse_rate(v.get("r_frame_rate"))
+    if avg and nominal and abs(avg - nominal) > 0.0005 * nominal:
+        out = run([ffprobe, "-v", "error", "-select_streams", f"{v['index']}", "-show_entries", "packet=pts_time",
+                   "-of", "csv=p=0", str(path)]).decode()
+        stamps = [float(x.strip(",")) for x in out.split() if x.strip(",") not in ("", "N/A")]
+        if rate := variable_rate(stamps):
+            fps, rational = rate
+            variable, frames = True, round((max(stamps) - min(stamps)) * fps) + 1
 
     def tag(k):
         x = v.get(k)
@@ -99,7 +138,7 @@ def probe(path) -> ClipInfo:
     curve = {"smpte2084": " PQ (HDR)", "arib-std-b67": " HLG (HDR)"}.get(trc or "", "")
     label = f"{names.get(prim or d[0], prim or d[0])}{curve} · {depth}-bit"
     return ClipInfo(path, w, h, fps, rational, max(frames, 1), duration, audio and audio.get("codec_name"),
-                    matrix, rng, depth, tags, label)
+                    matrix, rng, depth, tags, label + (" · variable frame rate" if variable else ""), variable)
 
 
 class Reader:
@@ -123,14 +162,15 @@ class Reader:
             self.p.wait()
 
 
-def gray_frames(info: ClipInfo, w: int, h: int) -> Reader:
+def gray_frames(info: ClipInfo, w: int, h: int, every=1) -> Reader:
     return Reader(["-i", str(info.path), "-an", "-sn", "-fps_mode", "passthrough",
-                   "-vf", f"scale={w}:{h}:flags=area,format=gray"], w * h)
+                   "-vf", frame_filter(info, (f"select='not(mod(n\\,{every}))'," if every > 1 else "") + f"scale={w}:{h}:flags=area,format=gray")], w * h)
 
 
-def float_frames(info: ClipInfo) -> Reader:
-    vf = f"scale=in_color_matrix={info.matrix}:in_range={info.range},format=gbrpf32le"
-    return Reader(["-i", str(info.path), "-an", "-sn", "-fps_mode", "passthrough", "-vf", vf],
+def float_frames(info: ClipInfo, start=0) -> Reader:
+    """start: first source frame to hand over (earlier ones are decoded but never converted or sent)."""
+    vf = (f"trim=start_frame={start}," if start else "") + f"scale=in_color_matrix={info.matrix}:in_range={info.range},format=gbrpf32le"
+    return Reader(["-i", str(info.path), "-an", "-sn", "-fps_mode", "passthrough", "-vf", frame_filter(info, vf)],
                   3 * info.width * info.height * 4)
 
 
@@ -209,10 +249,10 @@ class Writer:
         self.p.wait()
 
 
-def suggested_output(info: ClipInfo, codec: str, folder: Path | None = None) -> Path:
+def suggested_output(info: ClipInfo, codec: str, folder: Path | None = None, extra="") -> Path:
     """clip.mp4 -> clip_truecadence.mp4 next to it (or clip.mp4 in `folder`); _2, _3 ... so nothing is overwritten."""
     ext = CODECS[codec][1]
-    base = info.path.stem + ("" if folder else "_truecadence")
+    base = info.path.stem + ("" if folder else "_truecadence") + extra
     d = Path(folder) if folder else info.path.parent
     out, n = d / f"{base}.{ext}", 2
     while out.exists() or out.resolve() == info.path.resolve():

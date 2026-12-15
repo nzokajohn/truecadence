@@ -29,6 +29,13 @@ lines. Real output from TrueCadence.*
 
 - **Timing fix**: finds repeated frames inside motion and frames that arrive early or late, and puts every frame
   back on an even clock. Cuts, deliberate freezes, dissolves and real speed changes are left as they are.
+- **Small subjects**: a ball, a cursor or another small thing moving over a still background is followed on its own.
+- **Phone and screen recordings**: clips with a variable frame rate are put on an even clock, and the moments where
+  the recording had no new frame are filled with new ones. The sound stays in sync.
+- **Test first**: render about 3 seconds with the current settings before the whole clip.
+- **Smoothness check**: every render is measured like the source and reports how many uneven frames there were before
+  and after.
+- **Frames to check**: new frames that may ghost are listed, and at each one you can use the nearest real frame instead.
 - **Frame rate**: 24, 25, 30, 48, 50, 60 or any custom rate from 1 to 240 fps. New frames are made with RIFE v4.26;
   frames are never blended across a cut.
 - **Slow motion**: ½ or ¼ speed, all new frames from the AI. The sound is stretched with pitch kept, and the original
@@ -114,15 +121,65 @@ Measured on test clips with known faults planted in a camera pan (8 of each), on
 | Frame 0.1 of a frame late | 0% | 0% | 0% | 0% | 0% | 0% |
 | False alarms on the clean clip | 0 | 0 | 0 | 0 | 0 | 0 |
 
-Slips under about 0.15 of a frame are below what the analysis can tell apart from normal motion. A small subject
-moving over a still background (a ball on a plain wall) is harder: there the analysis may miss slips at any
-setting, and rebuilding the stretch by hand (above) is the fix.
+In a camera move, slips under about 0.15 of a frame are below what the analysis can tell apart from normal motion.
+
+### Small subject, still background
+
+Same faults, 8 of each, on a ball moving over a plain still background:
+
+| Fault | Default | 1.5× | 2× | 3× | 4× |
+|---|---|---|---|---|---|
+| Repeated frame | 100% | 100% | 100% | 100% | 100% |
+| Skipped frame (jump) | 100% | 100% | 100% | 100% | 100% |
+| Frame ½ a frame late | 100% | 100% | 100% | 100% | 100% |
+| Frame 0.3 of a frame late | 0% | 100% | 100% | 100% | 100% |
+| Frame 0.2 of a frame late | 0% | 0% | 100% | 100% | 100% |
+| Frame 0.1 of a frame late | 0% | 0% | 0% | 0% | 100% |
+| False alarms on the clean clip | 0 | 0 | 0 | 0 | 0 |
+
+Harder pictures are less even: with a textured background and film grain, 7 of 8 repeats are found, and 4× gives
+about 25 false alarms where 3× gives none. Two limits:
+
+- **Several small subjects moving at once** over a still background: repeated frames are found, skips and late frames
+  mostly not. Rebuild those stretches by hand.
+- **Flickering light** can be taken for repeated frames. Lower the sensitivity, or list the frames with `--keep`.
+
+## Test, check, finish
+
+**Test a piece first.** `--section` renders only those source frames, with sound, as `clip_truecadence_test.mp4`. Run it
+with different settings or upscalers and compare:
+
+```
+.venv/bin/python -m truecadence clip.mp4 --section 240-312 --upscale 2 --upscaler span
+.venv/bin/python -m truecadence clip.mp4 --section 240-312 --upscale 2 --upscaler nomos
+```
+
+In the window: select a clip, **Test 3 seconds…**, type where it starts. The result opens in your player.
+
+**Smoothness check.** When a render is done its file is analysed the same way as the source, and the log says for
+example `smoothness check: uneven frames 20 before, 4 after`. It counts repeated, broken and mistimed frames and jumps.
+It measures timing only, not picture quality.
+
+**Frames to check.** Where the two real frames around a new one disagree (fast hands, morphing), the new frame may
+ghost. Those are listed by source position. Use the nearest real frame at the ones you pick, or at all of them:
+
+```
+.venv/bin/python -m truecadence clip.mp4 --use-real 131.5,140
+.venv/bin/python -m truecadence clip.mp4 --safe-risky
+```
+
+A real frame there means a tiny stutter instead of a smear. In the window, **Frames to check…** shows each one with
+its picture; mark lines and click **Render again with these**.
+
+**Long renders.** The computer is kept from going to sleep while rendering (the screen may still turn off; a closed
+laptop lid still sleeps). When the batch is done and the window isn't in front, you get a notice (macOS and Linux) and
+a sound. On Linux this uses `systemd-inhibit` and `notify-send` if they are installed.
 
 ## The window, explained
 
 These pictures are of **TrueCadence for Mac**, which has every option. The window in this repository
-(`run_gui.py`) is simpler: it has frame rate, slow motion, upscale, format, folder and sensitivity, and the
-rebuild and keep options are on the command line. The effects under **Advanced** are Mac only. Its **Render** does the clips selected in its list, or all of them when none is selected. Both windows
+(`run_gui.py`) is simpler: it has frame rate, slow motion, upscale, format, folder, sensitivity,
+the 3-second test and the frames-to-check list, and the rebuild and keep options are on the command line. The effects under **Advanced** are Mac only. Its **Render** does the clips selected in its list, or all of them when none is selected. Both windows
 remember the last settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
 `truecadence_settings.json` next to the `models` folder. The Resolve script remembers its last settings too.
 
@@ -147,13 +204,20 @@ remember the last settings and have presets (**Preset**: *Save as…*, *Delete*,
   name, switch between saved presets, choose which one the app opens with (else the last settings used), delete one,
   or reset everything to factory.
 - **Advanced**: closed by default; the number shows how many options are on.
-- **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**.
+- **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**. The note
+  after a render has the smoothness check.
+- **Test 3 seconds from the playhead**: renders a short piece with the settings as they are and plays it in the viewer
+  next to the original. Make several with different settings; **Showing** switches between them and the full render.
+- **Frames to check**: the new frames that may ghost, also marked red on the graph. Click one to see it, tick
+  **Real frame** where the nearest real frame should be used, and render again.
 - **Batch** (bottom): every clip you dropped in. **Render selected** renders the clips selected there (⌘-click or
   ⇧-click to select more); **Render all waiting** does every clip.
 - **Closing during a render** asks first, in both windows: keep rendering, or terminate. Terminating deletes the
   unfinished file and keeps the clips already finished.
 
 <img src="docs/app_settings.png" width="320" align="right" alt="Settings panel with Advanced open">
+
+<img src="docs/app_check.png" width="280" alt="Test render, Showing menu and Frames to check list">
 
 **Advanced** (open on the right), all off by default:
 
@@ -220,13 +284,13 @@ Restart Resolve if it was open. Install again if you move or re-clone the folder
 1. On the Edit page, select clips (or park the playhead on one), then **Workspace → Scripts → TrueCadence**.
 2. Pick the settings, the same as in the window: frame rate (timeline rate, same as source, a preset, or Custom
    1–240), speed (normal, ½ or ¼ slow motion), AI upscale (SPAN or Nomos2), format (ProRes 422 HQ, HEVC, H.264),
-   sensitivity. Click **Render**. The window shows progress; **Cancel** stops it and deletes the half-written file.
+   sensitivity, and *Play safe on risky frames*. Click **Render**. The window shows progress; **Cancel** stops it and deletes the half-written file.
 3. Each result is saved next to the original as `clip_truecadence_50fps.mov` (never overwriting anything) and:
    - **timeline clips**: added as a new take on the same clip, in sync. Right-click → **Take Selector** to switch
      between the original and the fixed take;
    - **media pool clips**, and slow motion (which changes the clip's length): imported into the current bin.
 4. The fixed clip has markers: green = repeated or broken frames that were replaced, blue = cut, cyan = extension
-   seam. Hover one for the details.
+   seam, red = a new frame that may ghost. Hover one for the details.
 
 **How it works**: the script is a small Lua file run by Resolve. It doesn't process video itself. It starts the
 TrueCadence command line in the background on the clip's source file, reads its progress, then imports the result

@@ -24,6 +24,52 @@ def median(v):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
+def follow_subject(a, s, e):
+    """Motion and timing votes from the tracked subject, for a shot the block matcher can't judge (a small subject in
+    front of a still background). Returns (step, ratio) by frame, or None when there is no such subject."""
+    if len(getattr(a, "subject", ())) != a.count or e - s < 24:
+        return None
+    if sum(math.isfinite(a.ratio[k]) for k in range(s, e)) > 0.3 * (e - s):
+        return None  # the blocks see the motion: they know better
+    pos = {k: a.subject[k] for k in range(s, e) if math.isfinite(a.subject[k][0])}
+    for k in list(pos):  # subject entering, leaving or half hidden: its centre isn't its place
+        near = [a.subject[j][2] for j in range(max(s, k - 4), min(e, k + 5)) if a.subject[j][2] > 0]
+        if abs(pos[k][2] - median(near)) > 0.25 * median(near):
+            del pos[k]
+    if len(pos) < 0.6 * (e - s):
+        return None
+    d = {k: (pos[k][0] - pos[k - 1][0], pos[k][1] - pos[k - 1][1]) for k in pos if k - 1 in pos}
+    step = {k: math.hypot(*v) for k, v in d.items()}
+    moving = [v for v in step.values() if v > 0.1]
+    for k in [k for k, v in step.items() if v > 4 * median(moving)]:  # not a move: another subject, or it left and came back
+        del step[k], d[k]
+    if len(moving) < 0.3 * (e - s) or median(moving) < 0.4:
+        return None
+    ratio = {}
+    second = {k: (d[k + 1][0] - d[k][0], d[k + 1][1] - d[k][1]) for k in d if k + 1 in d}
+    for k in second:
+        # Real acceleration (a bounce's arc) also makes the two steps unequal: take out the usual change of pace around.
+        near = [second[j] for j in range(k - 4, k + 5) if j in second]
+        ax, ay = median([v[0] for v in near]), median([v[1] for v in near])
+        bx, by = d[k][0] + ax / 2, d[k][1] + ay / 2
+        fx, fy = d[k + 1][0] - ax / 2, d[k + 1][1] - ay / 2
+        tx, ty = bx + fx, by + fy
+        total = math.hypot(tx, ty)
+        if total < 0.5 or math.hypot(ax, ay) > 0.3 * total:
+            continue
+        r = (bx * tx + by * ty) / total ** 2
+        side = abs(bx * ty - by * tx) / total ** 2  # off its own path: a bounce or turn, not a timing question
+        if 0 < r < 1 and side < 0.1:
+            ratio[k] = r
+    # Several subjects (or one that keeps changing shape) shift the common centre at random: then it can't judge timing.
+    usual = median(moving)
+    going = [k for k in second if min(step[k], step[k + 1]) > 0.1 * usual]
+    off = [abs(ratio[k] - 0.5) for k in going if k in ratio]
+    if len(going) >= 12 and (len(off) < 0.6 * len(going) or median(off) > 0.03):
+        return None
+    return step, ratio
+
+
 def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
     """rebuild: (in, out) source frame pairs: both kept, every frame between them made new."""
     sens = min(4.0, max(0.5, sensitivity))
@@ -78,8 +124,21 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
         # but still far more than the floor, so it isn't taken for a repeat.
         shot = sorted(diff[s + 1:e])
         floor = 4 * max(shot[len(shot) // 10], 0.02)
+        change_mid = median(shot)
+        if floor > change_mid > 0.08:  # few repeats, small steady change: the 10th percentile is normal motion, not noise
+            floor = 0.25 * change_mid
+
+        # A small subject in front of a still background: judge the shot by the subject's own motion.
+        subject = follow_subject(a, s, e)
+        step, ratio = a.step, a.ratio
+        if subject:
+            usual = median([v for v in subject[0].values() if v > 0.1])
+            step = [subject[0].get(k, usual) for k in range(n)]
+            ratio = [subject[1].get(k, math.nan) for k in range(n)]
 
         def is_dup(k):
+            if subject:
+                return (k not in subject[0] or step[k] < 0.05 * max(1.0, usual)) and diff[k] < 0.25 * change_mid
             return diff[k] < floor and (diff[k] < 0.6 or (step[k] < 0.03 and diff[k] < 3))
         if s == 0:
             k = 1
@@ -112,6 +171,8 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
                 t.holds.append((k - 1, j - 1))
             k = j
         protected.update(k for k in range(s + 1, e) if hist[k] > 0.2)
+        if subject:
+            protected.update(k for k in range(s + 1, e) if k not in subject[0] and not is_dup(k))  # not readable there
         for c in light_changes:
             protected.update(k for k in range(c - 2, c + 3) if s < k < e)
 
@@ -120,7 +181,7 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             if len(near) < 4:
                 return False
             med = near[len(near) // 2]
-            return med >= min(1.0, floor) and diff[k] < 0.2 * sens * med
+            return med >= (4 * 0.02 if subject else min(1.0, floor)) and diff[k] < 0.2 * sens * med
 
         real = [s]
         glitch_set = set(t.glitches)
@@ -137,7 +198,7 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             continue
         gap = [float(real[i + 1] - real[i]) for i in range(m)]
         motion = [sum(step[real[i] + 1:real[i + 1] + 1]) for i in range(m)]
-        change = [sum(diff[real[i] + 1:real[i + 1] + 1]) for i in range(m)]
+        change = motion if subject else [sum(diff[real[i] + 1:real[i + 1] + 1]) for i in range(m)]
         in_hold = [real[i + 1] in protected for i in range(m)]
 
         dev = [0.0] * m
@@ -155,14 +216,25 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
                 dev_pix[i] = change[i] / pace_pix - gap[i]
 
         dev_speed = list(dev)
+        if subject:
+            # One subject really speeds up and slows down (a bounce), so a single gap's speed says little about timing.
+            # A rate conversion repeats its pattern: the usual motion of gaps of the same length, around, is the measure.
+            for i in range(m):
+                peers = [j for j in range(max(0, i - 12), min(m - 1, i + 12) + 1) if not in_hold[j]]
+                same = [dev_speed[j] for j in peers if gap[j] == gap[i]]
+                regular = len(same) >= 4 and len(peers) - len(same) >= 4
+                dev[i] = median(same) if regular and not in_hold[i] else 0.0
+        limit = [0.3 / sens] * m
         eqs = []
-        if len(a.ratio) == n:
+        if len(ratio) == n:
             for i in range(1, m):
                 if real[i + 1] == real[i] + 1 and not in_hold[i - 1] and not in_hold[i]:
-                    r = a.ratio[real[i]]
+                    r = ratio[real[i]]
                     if math.isfinite(r):
                         eqs.append((i, r))
         if eqs:
+            off = sorted(abs(r - 0.5) for _, r in eqs)
+            finest = max(6 * median(off), 3 * off[len(off) * 9 // 10]) if subject else 0.0  # never finer than the tracking itself
             x = solve_times([float(v) for v in real], eqs)
             covered = [False] * m
             for i, _ in eqs:
@@ -170,16 +242,23 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             for i in range(m):
                 if covered[i]:
                     dev[i] = x[i + 1] - x[i]
+                    limit[i] = max(limit[i], finest)
 
         shift = [0.0] * (m + 1)
 
+        def leaps(i):
+            """One long step between normal ones: the frame before it sits early, the one after it late. On a tracked
+            subject that tells a jump from a lasting change of speed (one vote only), even while it speeds up."""
+            return bool(subject) and 0 < i < m - 1 and gap[i - 1] == gap[i] == gap[i + 1] == 1 and ratio[real[i]] < 0.42 and ratio[real[i + 1]] > 0.58
+
         def burst_window(i, j, net, witnessed):
             speed_net = sum(dev_speed[i:j + 1])
-            if not (j - i < 3 and net >= 0.4 / sens and witnessed and speed_net >= 0.6 / sens):
+            leap = i == j and leaps(i)
+            if not (j - i < 3 and net >= 0.4 / sens and witnessed and (leap or speed_net >= 0.6 / sens)):
                 return None
-            if len(a.ratio) == n:
+            if len(ratio) == n:
                 c = real[j + 1]
-                r = [a.ratio[q] for q in range(c - 12, c + 13) if s < q < e and math.isfinite(a.ratio[q])]
+                r = [ratio[q] for q in range(c - 12, c + 13) if s < q < e and math.isfinite(ratio[q])]
                 if len(r) >= 16:
                     mean = sum(r) / len(r)
                     r = [v - mean for v in r]
@@ -197,8 +276,10 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
                 if len(g) < 4:
                     return None
                 return sum(motion[q] for q in g) / sum(gap[q] for q in g)
-            before, after = pace_of(range(i - 6, i)), pace_of(range(j + 1, j + 7))
-            if before is None or after is None or min(before, after) < 0.5 or max(before, after) / min(before, after) >= 1.4:
+            # A tracked subject is read precisely and often speeds up or slows down by itself: compare right around.
+            reach = 4 if subject else 6
+            before, after = pace_of(range(i - reach, i)), pace_of(range(j + 1, j + 1 + reach))
+            if before is None or after is None or min(before, after) < 0.5 or max(before, after) / min(before, after) >= (2.5 if leap else 1.4):
                 return None
             lo, hi = i, j
             while lo > 0 and i - lo < 12 and not in_hold[lo - 1]:
@@ -210,11 +291,11 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
 
         i = 0
         while i < m:
-            if abs(dev[i]) < 0.3 / sens:
+            if abs(dev[i]) < limit[i]:
                 i += 1
                 continue
             j = i
-            while j + 1 < m and abs(dev[j + 1]) >= 0.3 / sens:
+            while j + 1 < m and abs(dev[j + 1]) >= limit[j + 1]:
                 j += 1
             run = dev[i:j + 1]
             net, size = abs(sum(run)), sum(abs(v) for v in run)
@@ -227,6 +308,9 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
                 bi += 1
             while bj > bi and abs(dev[bj]) < 0.15:
                 bj -= 1
+            peak = max(range(i, j + 1), key=lambda q: dev[q])
+            if leaps(peak):
+                bi = bj = peak
             strong = dev[bi:bj + 1]
             jump = not (len(strong) >= 2 and abs(sum(strong)) < max(0.35, 0.3 * sum(abs(v) for v in strong)))
             w = burst_window(bi, bj, sum(strong), witnessed) if jump or not balanced else None
@@ -328,6 +412,19 @@ def even_out(dev, pull, anchor_start, anchor_end):
     for t in range(k - 2, -1, -1):
         c[t] = dp[t] - cp[t] * c[t + 1]
     return c
+
+
+def uneven_frames(t: Timing, section=None):
+    """Frames whose timing is off: repeated, broken or mistimed ones, and jumps (one each, not the ~1 s they are
+    spread over). section: count only source frames (first, last)."""
+    slips = [k for k in t.retimed if not any(abs(c - k) <= 13 for c in t.seams)]
+    found = set(t.duplicates) | set(t.glitches) | set(t.seams) | set(slips)
+    return len(found if section is None else [k for k in found if section[0] <= k <= section[1]])
+
+
+def op_source(op):
+    """Source position an output frame shows."""
+    return float(op[1]) if op[0] == "copy" else op[1] + op[3] * (op[2] - op[1])
 
 
 def make_plan(timing: Timing, ratio: float):

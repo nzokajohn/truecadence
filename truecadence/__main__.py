@@ -24,6 +24,10 @@ def main():
                                                   "between them new (for a jump or broken stretch; source frame numbers)")
     p.add_argument("--keep", default="", help="e.g. 140,212: leave these source frames exactly as they are "
                                                "(dismiss detections you don't want smoothed)")
+    p.add_argument("--section", default="", help="e.g. 240-312: render only these source frames (a quick test)")
+    p.add_argument("--use-real", default="", help="e.g. 131.5,140: at these source positions use the nearest real frame "
+                                                   "instead of a new one (positions as listed under 'may ghost')")
+    p.add_argument("--safe-risky", action="store_true", help="do that at every new frame that may ghost")
     p.add_argument("--markers", type=Path, help="write review markers (JSON) here (one clip only)")
     p.add_argument("--progress", action="store_true", help="print progress lines (used by the Resolve script)")
     p.add_argument("--log", type=Path, help="write all output to this file (window apps have no console)")
@@ -44,6 +48,18 @@ def main():
         p.error("--fps must be between 1 and 240")
     if (a.output or a.markers) and len(a.clips) != 1:
         p.error("-o and --markers take one clip")
+    section = None
+    if a.section:
+        lo, _, hi = a.section.partition("-")
+        if not (lo.isdigit() and hi.isdigit() and int(hi) > int(lo)):
+            p.error("--section needs first-last source frame, e.g. 240-312")
+        if a.markers:
+            p.error("--markers needs the whole clip, not --section")
+        section = (int(lo), int(hi))
+    try:
+        real = tuple(float(x) for x in a.use_real.split(",") if x.strip())
+    except ValueError:
+        p.error("--use-real needs numbers, e.g. 131.5,140")
     rebuild = []
     for r in filter(None, a.rebuild.split(",")):
         lo, _, hi = r.partition("-")
@@ -53,7 +69,8 @@ def main():
     keep = tuple(int(k) for k in a.keep.split(",") if k.strip().isdigit())
     if not 0.5 <= a.sensitivity <= 4:
         p.error("--sensitivity must be between 0.5 and 4")
-    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), keep)
+    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), keep,
+                 section, real, a.safe_risky)
     prog = lambda stage, f: None
     if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
         print(f"PID:{os.getpid()}", flush=True)

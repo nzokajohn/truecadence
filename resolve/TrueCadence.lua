@@ -81,7 +81,7 @@ CODEC[#CODEC + 1] = { "HEVC · keeps 10-bit", "hevc", "mp4" }
 CODEC[#CODEC + 1] = { "H.264 · 8-bit (plays everywhere)", "h264", "mp4" }
 local SENS = { { "0.5×", 0.5 }, { "0.75×", 0.75 }, { "Default", 1 }, { "1.25×", 1.25 }, { "1.5×", 1.5 }, { "1.75×", 1.75 }, { "2×", 2 }, { "3×", 3 }, { "4×", 4 } }
 local LISTS = { src = SOURCES, fps = FPS, speed = SPEED, upscale = UPSCALE, upscaler = UPSCALER, codec = CODEC, sens = SENS }
-local CHECKS = {}
+local CHECKS = { { "risky", "Play safe on risky frames", "--safe-risky" } }
 if MAC then
     LISTS.blur = { { "Off", 0 }, { "45°", 45 }, { "90°", 90 }, { "180°", 180 }, { "270°", 270 }, { "360°", 360 } }
     LISTS.calm = { { "Off", 0 }, { "Light", 1 }, { "Strong", 2 } }
@@ -124,16 +124,16 @@ if MAC then
     rows[#rows + 1] = row("Calm boiling textures", combo("calm"))
     rows[#rows + 1] = row("Film grain", combo("grain"), combo("gauge"))
     rows[#rows + 1] = row("Match look to", combo("look"))
-    for i = 1, #CHECKS, 2 do
-        local pair = { ui:CheckBox{ ID = CHECKS[i][1], Text = CHECKS[i][2] } }
-        if CHECKS[i + 1] then pair[2] = ui:CheckBox{ ID = CHECKS[i + 1][1], Text = CHECKS[i + 1][2] } end
-        rows[#rows + 1] = ui:HGroup(pair)
-    end
+end
+for i = 1, #CHECKS, 2 do
+    local pair = { ui:CheckBox{ ID = CHECKS[i][1], Text = CHECKS[i][2] } }
+    if CHECKS[i + 1] then pair[2] = ui:CheckBox{ ID = CHECKS[i + 1][1], Text = CHECKS[i + 1][2] } end
+    rows[#rows + 1] = ui:HGroup(pair)
 end
 rows[#rows + 1] = ui:Label{ ID = "status", Text = "Saved next to the original. Timeline clips get it as a new take.", WordWrap = true, Weight = 0 }
 rows[#rows + 1] = ui:Slider{ ID = "bar", Minimum = 0, Maximum = 1000, Value = 0, Enabled = false, Weight = 0 }  -- progress bar
 rows[#rows + 1] = ui:HGroup{ ui:HGap(0, 1), ui:Button{ ID = "cancel", Text = "Cancel" }, ui:Button{ ID = "go", Text = "Render", Default = true } }
-local win = disp:AddWindow({ ID = "SF", WindowTitle = "TrueCadence", Geometry = { 400, 200, 560, MAC and 640 or 400 } }, ui:VGroup(rows))
+local win = disp:AddWindow({ ID = "SF", WindowTitle = "TrueCadence", Geometry = { 400, 200, 560, MAC and 640 or 430 } }, ui:VGroup(rows))
 local w = win:GetItems()
 for id, list in pairs(LISTS) do for _, e in ipairs(list) do w[id]:AddItem(e[1]) end end
 w.sens.CurrentIndex = 2
@@ -151,7 +151,7 @@ do
             local k, v = line:match("^(%w+)=(.*)$")
             if k == "custom" then w.custom.Text = v
             elseif k and LISTS[k] and k ~= "look" and tonumber(v) and LISTS[k][tonumber(v) + 1] then w[k].CurrentIndex = tonumber(v)
-            elseif k and MAC then for _, c in ipairs(CHECKS) do if c[1] == k then w[k].Checked = v == "1" end end end
+            elseif k then for _, c in ipairs(CHECKS) do if c[1] == k then w[k].Checked = v == "1" end end end
         end
         h:close()
     end
@@ -161,7 +161,7 @@ local function remember()
     if not h then return end
     for _, id in ipairs(remembered()) do h:write(id, "=", w[id].CurrentIndex, "\n") end
     h:write("custom=", w.custom.Text, "\n")
-    if MAC then for _, c in ipairs(CHECKS) do h:write(c[1], "=", w[c[1]].Checked and "1" or "0", "\n") end end
+    for _, c in ipairs(CHECKS) do h:write(c[1], "=", w[c[1]].Checked and "1" or "0", "\n") end
     h:close()
 end
 local function sync()
@@ -340,11 +340,11 @@ function win.On.go.Clicked()
         if pick("calm")[2] > 0 then f[#f + 1] = "--deflicker " .. pick("calm")[2] end
         if pick("grain")[2] > 0 then f[#f + 1] = "--grain " .. pick("grain")[2] .. " --gauge " .. pick("gauge")[2] end
         if pick("look")[2] then f[#f + 1] = "--match-look " .. q(pick("look")[2]) end
-        for _, c in ipairs(CHECKS) do if w[c[1]].Checked then f[#f + 1] = c[3] end end
         opts.lengthChanges = opts.lengthChanges or w.loop.Checked or w.trim.Checked
     else
         f[#f + 1] = "--progress"
     end
+    for _, c in ipairs(CHECKS) do if w[c[1]].Checked then f[#f + 1] = c[3] end end
     flags = table.concat(f, " ")
     for id in pairs(LISTS) do w[id].Enabled = false end
     for _, c in ipairs(CHECKS) do w[c[1]].Enabled = false end
