@@ -1,4 +1,4 @@
-<img src="assets/icon.png" width="96" align="right" alt="TrueCadence logo">
+<img src="assets/icon.png" width="96" alt="TrueCadence logo">
 
 # TrueCadence
 
