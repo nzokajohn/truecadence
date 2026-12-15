@@ -5,12 +5,14 @@ import shutil
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 
 import _tkinter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 import run_gui
+from truecadence import analysis_window
 
 T = pathlib.Path(tempfile.mkdtemp())
 shots = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
@@ -45,19 +47,23 @@ def shot(window, name):
         ImageGrab.grab(box).save(shots / f"{name}.png")
 
 
-app.add_clip(clip)
-app.add_clip(city)
+assert app.can_drop or sys.platform == "linux", "drag and drop did not start"
+folder = T / "a folder {1}"
+folder.mkdir()
+shutil.move(city, folder / "city.mp4")
+city = str(folder / "city.mp4")
+(T / "notes.txt").write_text("not a clip")
+shot(app, "empty")
+app.dropped(SimpleNamespace(data=app.tk.call("list", clip, str(folder), str(T / "notes.txt")), action="copy"))
+assert app.clips.get_children() == (clip, city) and "Not added: notes.txt" in app.log.get("1.0", "end"), app.clips.get_children()
 wait(lambda: app.known(clip) and app.known(city), "analysis")
-app.clips.selection_set(0)
+app.clips.selection_set([clip])
 app.show_analysis()
-assert "64 repeated frames" in app.found["text"], app.found["text"]
+assert "frames to fix" in app.clips.set(clip, "found") and app.clips.set(city, "found") == "timing is clean"
 app.codec.current(0)
 app.rate.set("50")
 app.sync()
-app.open_analysis()
-w = app.window
-if not shots:
-    w.withdraw()
+w = app.view
 wait(lambda: w.frame and not w.feed, "first picture")
 assert len(w.graph.find_all()) > 50
 
@@ -67,16 +73,35 @@ w.problem(1)
 assert w.at == min(k for k in {*w.t.duplicates, *w.t.retimed, *w.t.glitches, *w.t.seams} if k)
 k = w.t.duplicates[0]
 w.toggle("keep", k)
-assert k not in w.t.duplicates and app.hand(clip)["keep"] == (k,) and "1 marked by hand" in app.found["text"]
+assert k not in w.t.duplicates and app.hand(clip)["keep"] == (k,) and "1 marked by hand" in app.clips.set(clip, "found")
 w.toggle("cuts", k)
 assert w.t.cuts == [k] and not app.hand(clip)["keep"]
 w.clear()
 app.marks(clip)["rebuild"] = [(40, 46)]
 app.marked(clip)
 assert {41, 42, 43, 44, 45} <= set(w.t.duplicates)
+assert w.found.winfo_children()[0]["text"] == 5  # rebuilt by hand, counted apart
+w.clear()
+
+
+def drag(x0, x1, shift=0):
+    w.press(SimpleNamespace(x=x0, state=shift))
+    w.dragged(SimpleNamespace(x=x1))
+    w.release(SimpleNamespace(x=x1))
+
+
+width, asked = w.graph.winfo_width(), []
+analysis_window.messagebox.askyesno = lambda *a, **k: asked.append(a) or False
+drag(0, width)  # a plain drag only moves the playhead
+assert not app.marks(clip)["rebuild"] and w.at == w.a.count - 1
+drag(0, width, shift=1)  # the whole clip: asks, and No changes nothing
+assert asked and not app.marks(clip)["rebuild"]
+w.arm_box()
+drag(round(w.x(40)), round(w.x(46)))
+assert app.marks(clip)["rebuild"] == [(40, 46)] and len(asked) == 1 and not w.boxing, app.marks(clip)
 w.zoom(0.1, 0.25)
 assert w.span < 0.2 and abs(w.frame_at(w.x(50)) - 50) <= 1
-shot(w, "zoomed")
+shot(app, "zoomed")
 w.clear()
 w.zoom(1e9, 0.5)
 
@@ -93,17 +118,17 @@ assert 0.9 < took < 1.2 and 20 <= w.at - at <= 28, (took, at, w.at)
 print(f"50 pictures at 50 fps in {took:.2f} s, size {w.frame[1]}")
 w.play()
 wait(lambda: not w.feed, "paused picture")
-shot(w, "analysis")
+shot(app, "analysis")
 
 # The whole clip, and the last settings
 app.start([clip])
 wait(lambda: not app.worker and len(app.shown(clip)) == 2, "render")
 r = app.results[clip]
 assert r.output.exists() and r.uneven_before == 161 and r.uneven_after == 0, (r.uneven_before, r.uneven_after)
+assert app.clips.set(clip, "state") == "Done"
 app.toggle_advanced()
-shot(app, "window")
-app.clips.selection_clear(0, "end")
-app.clips.selection_set(1)
+shot(app, "advanced")
+app.clips.selection_set([city])
 app.show_analysis()
 wait(lambda: w.clip == city and w.frame and not w.feed, "other clip")
 app.remove()

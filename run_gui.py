@@ -8,18 +8,26 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font
 import webbrowser
 from pathlib import Path
 from dataclasses import replace
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from truecadence import models
-from truecadence.analysis_window import AnalysisWindow, counts, no_marks
+from truecadence import models, theme
+from truecadence.analysis_window import AnalysisView, counts, no_marks
 from truecadence.analyze import analyze
 from truecadence.media import CODECS, probe
 from truecadence.render import Settings, device, process
 from truecadence.timing import compute_timing
 
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    Drop = TkinterDnD.DnDWrapper
+except ImportError:  # an older setup: everything else works
+    TkinterDnD, Drop = None, object
+
+VIDEO = (".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm", ".mxf")
 RATES = ["Same as source", "24", "25", "30", "48", "50", "60", "Custom…"]
 UPSCALERS = {"SPAN": "span", "Nomos2": "nomos"}
 UPSCALER_NOTES = {
@@ -55,11 +63,12 @@ PREFS = models.models_dir().parent / "truecadence_settings.json"  # last setting
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
 
-class App(tk.Tk):
+class App(tk.Tk, Drop):
     def __init__(self):
-        super().__init__()
+        theme.sharp()
+        super().__init__(className="TrueCadence")
+        self.withdraw()  # until it is built
         self.title("TrueCadence")
-        self.minsize(620, 520)
         if sys.platform == "win32":  # its own taskbar button and icon, not Python's
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.nzokajohn.truecadence")
@@ -67,125 +76,45 @@ class App(tk.Tk):
         else:
             self.icon = tk.PhotoImage(file=ASSETS / "icon.png")
             self.iconphoto(True, self.icon)
+        self.k = k = theme.apply(self)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(round(1320 * k), sw - 40), min(round(860 * k), sh - 110)
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 30)}")
+        self.minsize(min(round(1160 * k), w), min(round(620 * k), h))
         self.events = queue.Queue()
         self.stop = False
         self.closing = False
         self.worker = None
-
-        pad = dict(padx=10, pady=4)
-        f = ttk.Frame(self, padding=10)
-        f.pack(fill="both", expand=True)
-        f.columnconfigure(1, weight=1)
-
-        ttk.Label(f, text="Clips").grid(row=0, column=0, sticky="nw", **pad)
-        c = ttk.Frame(f)
-        c.grid(row=0, column=1, sticky="nsew", **pad)
-        self.clips = tk.Listbox(c, height=5, selectmode="extended", exportselection=False)
-        self.clips.pack(fill="both", expand=True)
-        self.clips.bind("<<ListboxSelect>>", lambda e: self.show_analysis())
-        self.found = ttk.Label(c, wraplength=370)  # what the analysis found in the clip
-        self.found.pack(anchor="w", pady=(4, 0))
-        b = ttk.Frame(f)
-        b.grid(row=0, column=2, sticky="n")
-        ttk.Button(b, text="Add…", command=self.add).pack(fill="x")
-        ttk.Button(b, text="Remove", command=self.remove).pack(fill="x", pady=4)
-        ttk.Button(b, text="Analysis…", command=self.open_analysis).pack(fill="x")
         self.analyses = {}       # clip -> (file stamp, Analysis), or the error text
-        self.by_hand = {}        # clip -> marks made in the Analysis window
+        self.by_hand = {}        # clip -> marks made on the graph
         self.outputs = {}        # clip -> [(name, Result)] of its tests and renders, for comparing
         self.timings = {}        # clip -> (what it was worked out from, Timing)
-        self.window = None
+        self.rendering = {}      # clip -> what its last render says in the list
+        self.results = {}        # clip -> result of its last whole render, for the review list
+        self.real = {}           # clip -> source positions where the user wants the real frame
         self.todo, self.now = queue.Queue(), None  # clips waiting for analysis, (the one being read, how far)
+        self.can_drop = self.accept_drops()
 
-        ttk.Label(f, text="Frame rate").grid(row=1, column=0, sticky="w", **pad)
-        r = ttk.Frame(f)
-        r.grid(row=1, column=1, sticky="w", **pad)
-        self.rate = ttk.Combobox(r, values=RATES, state="readonly", width=16)
-        self.rate.current(0)
-        self.rate.pack(side="left")
-        self.custom = tk.StringVar(value="120")
-        self.custom_entry = ttk.Entry(r, textvariable=self.custom, width=8)
-        self.custom_label = ttk.Label(r, text="fps (1–240)")
-        self.rate.bind("<<ComboboxSelected>>", lambda e: self.sync())
-
-        ttk.Label(f, text="Speed change").grid(row=2, column=0, sticky="w", **pad)
-        self.slow = ttk.Combobox(f, values=["Off", "½ speed", "¼ speed", "24 → 25 without new frames"], state="readonly", width=28)
-        self.slow.current(0)
-        self.slow.grid(row=2, column=1, sticky="w", **pad)
-
-        ttk.Label(f, text="AI upscale").grid(row=3, column=0, sticky="w", **pad)
-        u = ttk.Frame(f)
-        u.grid(row=3, column=1, sticky="w", **pad)
-        self.upscale = ttk.Combobox(u, values=["Off", "2×", "4×"], state="readonly", width=8)
-        self.upscale.current(0)
-        self.upscale.pack(side="left")
-        self.upscaler = ttk.Combobox(u, values=list(UPSCALERS), state="readonly", width=10)
-        self.upscaler.current(0)
-        for w in (self.upscale, self.upscaler):
-            w.bind("<<ComboboxSelected>>", lambda e: self.sync())
-        self.note = ttk.Label(f, wraplength=440, foreground="gray")
-        self.note.grid(row=4, column=1, columnspan=2, sticky="w", padx=10)
-
-        ttk.Label(f, text="Format").grid(row=5, column=0, sticky="w", **pad)
-        self.codec = ttk.Combobox(f, values=[v[0] for v in CODECS.values()], state="readonly", width=36)
-        self.codec.current(1)
-        self.codec.grid(row=5, column=1, sticky="w", **pad)
-
-        ttk.Label(f, text="Save to").grid(row=6, column=0, sticky="w", **pad)
-        self.folder = tk.StringVar(value="")
-        o = ttk.Frame(f)
-        o.grid(row=6, column=1, columnspan=2, sticky="ew", **pad)
-        ttk.Label(o, textvariable=self.folder_label_var()).pack(side="left")
-        ttk.Button(o, text="Choose…", command=self.choose).pack(side="right")
-
-        ttk.Label(f, text="Sensitivity").grid(row=7, column=0, sticky="w", **pad)
-        self.sens = ttk.Combobox(f, values=SENS_LABELS, state="readonly", width=16)
-        self.sens.current(2)
-        self.sens.grid(row=7, column=1, sticky="w", **pad)
-        ttk.Label(f, text="Higher finds smaller repeats and timing slips; lower fixes only obvious ones.",
-                  foreground="gray").grid(row=8, column=1, columnspan=2, sticky="w", padx=10)
-
-        ttk.Label(f, text="Preset").grid(row=9, column=0, sticky="w", **pad)
-        pr = ttk.Frame(f)
-        pr.grid(row=9, column=1, columnspan=2, sticky="w", **pad)
-        self.preset = ttk.Combobox(pr, state="readonly", width=20)
-        self.preset.pack(side="left")
-        self.preset.bind("<<ComboboxSelected>>", lambda e: self.use_preset())
-        ttk.Button(pr, text="Save as…", command=self.save_preset).pack(side="left", padx=4)
-        ttk.Button(pr, text="Delete", command=self.delete_preset).pack(side="left")
-        self.start_with = tk.BooleanVar()
-        ttk.Checkbutton(pr, text="Open with this preset", variable=self.start_with,
-                        command=self.set_start).pack(side="left", padx=8)
-
-        self.advanced_button = ttk.Button(f, command=self.toggle_advanced)
-        self.advanced_button.grid(row=10, column=1, sticky="w", **pad)
-        self.build_advanced(f)
-
-        g = ttk.Frame(f)
-        g.grid(row=12, column=1, columnspan=2, sticky="ew", **pad)
-        self.go = ttk.Button(g, text="Render", command=self.start)  # the selected clips, or all when none is selected
-        self.go.pack(side="left")
-        self.test = ttk.Button(g, text="Test 3 seconds…", command=self.start_test)
-        self.test.pack(side="left", padx=6)
-        self.check = ttk.Button(g, text="Frames to check…", command=self.review, state="disabled")
-        self.check.pack(side="left")
-        self.results = {}  # clip -> (settings, result) of its last whole render, for the review list
-        self.real = {}     # clip -> source positions where the user wants the real frame
-        ttk.Button(g, text="Install DaVinci Resolve script", command=self.install_resolve).pack(side="right")
-        self.bar = ttk.Progressbar(f, maximum=1.0)
-        self.bar.grid(row=13, column=0, columnspan=3, sticky="ew", **pad)
-        self.log = tk.Text(f, height=8, state="disabled", wrap="word")
-        self.log.grid(row=14, column=0, columnspan=3, sticky="nsew", **pad)
-        f.rowconfigure(14, weight=1)
-        credit = ttk.Label(f, text="Vibe coded by www.nzokajohn.com", foreground="gray", cursor="hand2")
-        credit.grid(row=15, column=0, columnspan=3, sticky="e", padx=10)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.build_settings()
+        self.build_clips()
+        status = ttk.Frame(self)
+        status.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14 * k, pady=4 * k)
+        self.status = ttk.Label(status, style="Status.TLabel")
+        self.status.pack(side="left")
+        credit = ttk.Label(status, text="Vibe coded by www.nzokajohn.com", style="Status.TLabel", cursor="hand2")
+        credit.pack(side="right")
         credit.bind("<Button-1>", lambda e: webbrowser.open("https://www.nzokajohn.com"))
+        self.view = AnalysisView(self)
+        self.view.grid(row=0, column=0, sticky="nsew")
 
-        dev = device().type
-        self.say({"cuda": "Using the NVIDIA GPU.", "mps": "Using the Apple GPU.",
-                  "cpu": "No supported GPU found: running on the CPU (slow, mostly for upscaling)."}[dev])
+        self.status.config(text={"cuda": "Using the NVIDIA GPU", "mps": "Using the Apple GPU",
+                                 "cpu": "No supported GPU found: running on the CPU (slow)"}[device().type])
         if models.missing():
             self.say(f"AI models are downloaded on first use into {models.models_dir()}")
+        if not self.can_drop:
+            self.say("For drag and drop, run the setup (fetch.py or install_windows.bat) again.")
         for w in (self.slow, self.codec, self.sens):
             w.bind("<<ComboboxSelected>>", lambda e: self.sync())
         for v in (self.folder, self.look, *self.adv.values()):
@@ -200,7 +129,155 @@ class App(tk.Tk):
         self.analyser = threading.Thread(target=self.analyse, daemon=True)
         self.analyser.start()
         self.show_analysis()
+        theme.dark_title(self)
+        self.deiconify()
         self.after(100, self.pump)
+
+    def accept_drops(self):
+        if not TkinterDnD:
+            return False
+        try:
+            self.TkdndVersion = TkinterDnD._require(self)
+        except (RuntimeError, tk.TclError):  # no build for this system
+            return False
+        self.drop_target_register(DND_FILES)
+        self.dnd_bind("<<Drop>>", self.dropped)
+        return True
+
+    def dropped(self, e):
+        """Files, or folders: the clips in them."""
+        skipped = []
+        for p in map(Path, self.tk.splitlist(e.data)):
+            clips = sorted(f for f in p.iterdir() if f.suffix.lower() in VIDEO) if p.is_dir() else [p]
+            for f in clips:
+                self.add_clip(str(f)) if f.suffix.lower() in VIDEO else skipped.append(f.name)
+            if p.is_dir() and not clips:
+                skipped.append(f"{p.name} (no clips inside)")
+        if skipped:
+            self.say("Not added: " + ", ".join(skipped))
+        return e.action
+
+    def build_settings(self):
+        """The column on the right: scrolls when the window is small, with the render buttons always in view."""
+        k = self.k
+        side = ttk.Frame(self, style="Panel.TFrame")
+        side.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        foot = ttk.Frame(side, style="Panel.TFrame", padding=(16 * k, 10 * k))
+        foot.pack(side="bottom", fill="x")
+        self.go = ttk.Button(foot, text="Render", style="Jade.TButton", command=self.start)
+        self.go.pack(fill="x")
+        row = ttk.Frame(foot, style="Panel.TFrame")
+        row.pack(fill="x", pady=(8 * k, 0))
+        self.go_all = ttk.Button(row, text="Render all", command=lambda: self.start(list(self.clips.get_children())))
+        self.go_all.pack(side="left", fill="x", expand=True, padx=(0, 6 * k))
+        self.check = ttk.Button(row, text="Frames to check…", command=self.review, state="disabled")
+        self.check.pack(side="left", fill="x", expand=True)
+        self.bar = ttk.Progressbar(foot, maximum=1.0)
+        self.bar.pack(fill="x", pady=(10 * k, 0))
+        self.page = page = tk.Canvas(side, bg=theme.PANEL, highlightthickness=0, width=330 * k)
+        bar = ttk.Scrollbar(side, command=page.yview)
+        bar.pack(side="right", fill="y")
+        page.pack(side="left", fill="both", expand=True)
+        page.config(yscrollcommand=bar.set)
+        f = ttk.Frame(page, style="Panel.TFrame", padding=(16 * k, 12 * k))
+        f.columnconfigure(1, weight=1)
+        page.create_window(0, 0, anchor="nw", window=f, width=330 * k)
+        f.bind("<Configure>", lambda e: page.config(scrollregion=(0, 0, e.width, e.height)))
+
+        def wheel(e):
+            if str(e.widget).startswith(str(side)) and f.winfo_height() > page.winfo_height():
+                up = e.num == 4 or e.delta > 0
+                page.yview_scroll(-1 if up else 1, "units")
+        page.config(yscrollincrement=round(30 * k))
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind(event, wheel)
+
+        self.row = 0
+
+        def line(name, widget):
+            ttk.Label(f, text=name, style="Panel.TLabel").grid(row=self.row, column=0, sticky="w", pady=4 * k, padx=(0, 10 * k))
+            widget.grid(row=self.row, column=1, sticky="ew", pady=4 * k)
+            self.row += 1
+            return widget
+
+        def wide(widget, **pad):
+            widget.grid(row=self.row, column=0, columnspan=2, sticky="ew", **pad)
+            self.row += 1
+            return widget
+
+        def head(text):
+            wide(ttk.Label(f, text=text, style="Head.TLabel"), pady=((14 if self.row else 0) * k, 4 * k))
+
+        def choice(values, parent=f, width=10):
+            c = ttk.Combobox(parent, values=values, state="readonly", width=width)
+            c.current(0)
+            return c
+        note = dict(style="Dim.TLabel", wraplength=295 * k)
+
+        head("Preset")
+        self.preset = wide(ttk.Combobox(f, state="readonly"), pady=(0, 6 * k))
+        self.preset.bind("<<ComboboxSelected>>", lambda e: self.use_preset())
+        pr = wide(ttk.Frame(f, style="Panel.TFrame"))
+        ttk.Button(pr, text="Save as…", command=self.save_preset).pack(side="left")
+        ttk.Button(pr, text="Delete", command=self.delete_preset).pack(side="left", padx=6 * k)
+        self.start_with = tk.BooleanVar()
+        ttk.Checkbutton(pr, text=" Open with it", variable=self.start_with, style="Panel.TCheckbutton",
+                        command=self.set_start).pack(side="left", padx=4 * k)
+
+        head("Conversion")
+        r = ttk.Frame(f, style="Panel.TFrame")
+        self.rate = choice(RATES, r, 14)
+        self.rate.pack(side="left", fill="x", expand=True)
+        self.custom = tk.StringVar(value="120")
+        self.custom_entry = ttk.Entry(r, textvariable=self.custom, width=6)
+        self.custom_label = ttk.Label(r, text="1–240", style="Panel.TLabel")
+        line("Frame rate", r)
+        self.slow = line("Speed", choice(["Off", "½ speed", "¼ speed", "24 → 25 without new frames"]))
+        u = ttk.Frame(f, style="Panel.TFrame")
+        self.upscale = choice(["Off", "2×", "4×"], u, 5)
+        self.upscale.pack(side="left", fill="x", expand=True)
+        self.upscaler = choice(list(UPSCALERS), u, 9)
+        line("AI upscale", u)
+        for w in (self.rate, self.upscale, self.upscaler):
+            w.bind("<<ComboboxSelected>>", lambda e: self.sync())
+        self.note = wide(ttk.Label(f, **note))
+        self.sens = line("Sensitivity", choice(SENS_LABELS))
+        self.sens.current(2)
+        wide(ttk.Label(f, text="Higher finds smaller repeats and timing slips; lower fixes only obvious ones.", **note))
+
+        head("Output")
+        self.codec = line("Format", choice([v[0] for v in CODECS.values()]))
+        self.codec.current(1)
+        self.folder = tk.StringVar(value="")
+        line("Save to", ttk.Button(f, text="Choose folder…", command=self.choose))
+        wide(ttk.Label(f, textvariable=self.folder_label_var(), **note))
+
+        self.advanced_button = wide(ttk.Button(f, command=self.toggle_advanced), pady=(16 * k, 6 * k))
+        self.build_advanced(f)
+        self.row += 1
+        wide(ttk.Button(f, text="Install DaVinci Resolve script", command=self.install_resolve), pady=(10 * k, 0))
+
+    def build_clips(self):
+        k = self.k
+        f = ttk.Frame(self, style="Panel.TFrame", padding=(14 * k, 8 * k))
+        f.grid(row=1, column=0, sticky="nsew", padx=(0, 1))
+        b = ttk.Frame(f, style="Panel.TFrame")
+        b.pack(side="left", fill="y", padx=(0, 12 * k))
+        ttk.Button(b, text="Add clips…", command=self.add).pack(fill="x")
+        ttk.Button(b, text="Remove", command=self.remove).pack(fill="x", pady=6 * k)
+        self.log = tk.Text(f, height=1, width=38, state="disabled", wrap="word", bg=theme.BG, fg=theme.DIM, relief="flat",
+                           highlightthickness=0, padx=8 * k, pady=6 * k, font=self.fonts["small"])
+        self.log.pack(side="right", fill="y", padx=(12 * k, 0))
+        self.clips = ttk.Treeview(f, columns=("found", "state"), height=4, selectmode="extended")  # row id = path
+        for column, text, width in (("#0", "Clip", 220), ("found", "Found", 210), ("state", "Status", 120)):
+            self.clips.heading(column, text=text, anchor="w")
+            self.clips.column(column, width=round(width * k), minwidth=round(80 * k), anchor="w")
+        bar = ttk.Scrollbar(f, command=self.clips.yview)
+        self.clips.config(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.clips.pack(side="left", fill="both", expand=True)
+        self.clips.bind("<<TreeviewSelect>>", lambda e: self.show_analysis())
+        self.clips.bind("<Delete>", lambda e: self.remove())
 
     # Analysis: every clip is read as soon as it is added (waiting while something renders).
 
@@ -226,8 +303,8 @@ class App(tk.Tk):
 
     def current(self):
         """The clip the analysis shows: the first selected one, else the last one added."""
-        sel = self.clips.curselection()
-        return self.clips.get(sel[0] if sel else "end") or None
+        rows = self.clips.selection() or self.clips.get_children()[-1:]
+        return rows[0] if rows else None
 
     def known(self, clip):
         got = self.analyses.get(clip)
@@ -265,24 +342,23 @@ class App(tk.Tk):
         open_file(path)
 
     def show_analysis(self):
-        clip = self.current()
-        if not clip:
-            text = ""
-        elif self.known(clip):
-            text = " · ".join(f"{n} {what}" for n, what, _ in counts(self.timing(clip)))
-            n = sum(len(v) for v in self.hand(clip).values())
-            text += f" · {n} marked by hand" if n else ""
-        else:
-            text = self.progress_text(clip)
-        self.found.config(text=f"{Path(clip).name}: {text}" if clip else "Every clip you add is analysed here.")
-        if self.window and self.window.winfo_exists():
-            self.window.refresh()
-
-    def open_analysis(self):
-        if self.window and self.window.winfo_exists():
-            self.window.lift()
-        else:
-            self.window = AnalysisWindow(self)
+        rows, selected = self.clips.get_children(), self.clips.selection()
+        for clip in rows:
+            found, state = "", self.rendering.get(clip)
+            if self.known(clip):
+                t = self.timing(clip)
+                n = sum(c[0] for c in counts(t, self.marks(clip)) if c[1] in ("repeated frames", "mistimed frames & jumps", "glitch frames"))
+                found = f"{n} frames to fix" if n else "timing is clean"
+                m = sum(len(v) for v in self.hand(clip).values())
+                found += f" · {m} marked by hand" if m else ""
+            self.clips.set(clip, "found", found)
+            self.clips.set(clip, "state", state or ("Ready" if self.known(clip) else self.progress_text(clip)))
+        if not self.worker:
+            self.go.config(text=f"Render selected ({len(selected)})" if selected else f"Render ({len(rows)})" if rows else "Render",
+                           state="normal" if rows else "disabled")
+        self.go_all.config(text=f"Render all ({len(rows)})" if len(rows) > 1 else "Render all",
+                           state="normal" if len(rows) > 1 and not self.worker else "disabled")
+        self.view.refresh()
 
     def test_from(self, clip, frame):
         a = self.known(clip)
@@ -290,38 +366,44 @@ class App(tk.Tk):
             self.start([clip], frame / a.info.fps)
 
     def build_advanced(self, parent):
-        """A panel on the right, closed by default."""
-        self.panel = p = ttk.LabelFrame(parent, text="Advanced: off by default, turn on only what a clip needs", padding=8)
+        """Closed by default."""
+        k = self.k
+        self.panel = p = ttk.Frame(parent, style="Panel.TFrame")
+        self.panel_row = self.row
+        p.columnconfigure(0, weight=1)
         self.adv, self.look = {}, tk.StringVar()
         row = 0
 
         def note(text):
-            ttk.Label(p, text=text, wraplength=400, foreground="gray").grid(row=row + 1, column=0, columnspan=2, sticky="w",
-                                                                            padx=(18, 0), pady=(0, 5))
+            ttk.Label(p, text=text, wraplength=295 * k, style="Dim.TLabel").grid(row=row + 1, column=0, columnspan=2, sticky="w",
+                                                                                 pady=(0, 8 * k))
         for key, name, choices, text in ADVANCED:
             self.adv[key] = tk.StringVar(value=next(iter(choices))) if choices else tk.BooleanVar()
             if choices:
-                ttk.Label(p, text=name).grid(row=row, column=0, sticky="w")
+                ttk.Label(p, text=name, style="Panel.TLabel").grid(row=row, column=0, sticky="w")
                 ttk.Combobox(p, textvariable=self.adv[key], values=list(choices), state="readonly", width=9).grid(
                     row=row, column=1, sticky="e")
             else:
-                ttk.Checkbutton(p, text=name, variable=self.adv[key]).grid(row=row, column=0, columnspan=2, sticky="w")
+                ttk.Checkbutton(p, text=" " + name, variable=self.adv[key], style="Panel.TCheckbutton").grid(row=row, column=0, columnspan=2, sticky="w")
             note(text)
             row += 2
-        ttk.Label(p, text="Match look to a clip").grid(row=row, column=0, sticky="w")
-        b = ttk.Frame(p)
+        ttk.Label(p, text="Match look to a clip", style="Panel.TLabel").grid(row=row, column=0, sticky="w")
+        b = ttk.Frame(p, style="Panel.TFrame")
         b.grid(row=row, column=1, sticky="e")
         ttk.Button(b, text="Choose…", command=self.choose_look).pack(side="left")
         ttk.Button(b, text="Clear", command=lambda: self.look.set("")).pack(side="left", padx=(4, 0))
         note("Matches colour and exposure of every clip to the one you pick. That clip itself is left as it is.")
-        self.look_name = ttk.Label(p, wraplength=400)
-        self.look_name.grid(row=row + 2, column=0, columnspan=2, sticky="w", padx=(18, 0))
+        self.look_name = ttk.Label(p, wraplength=295 * k, style="Panel.TLabel")
+        self.look_name.grid(row=row + 2, column=0, columnspan=2, sticky="w")
 
     def toggle_advanced(self):
         if self.panel.winfo_manager():
             self.panel.grid_forget()
         else:
-            self.panel.grid(row=0, column=3, rowspan=16, sticky="n", padx=(12, 0))
+            self.panel.grid(row=self.panel_row, column=0, columnspan=2, sticky="ew")
+            self.update_idletasks()
+            page = self.page.bbox("all")
+            self.page.yview_moveto(self.advanced_button.winfo_y() / page[3])
         self.sync()
 
     def choose_look(self):
@@ -416,8 +498,7 @@ class App(tk.Tk):
         save_prefs(self.prefs)
         self.todo.put(None)
         self.analyser.join(3)
-        if self.window and self.window.winfo_exists():
-            self.window.close()
+        self.view.stop()
         self.destroy()
 
     def folder_label_var(self):
@@ -442,21 +523,21 @@ class App(tk.Tk):
 
     def add(self):
         for p in filedialog.askopenfilenames(title="Add clips", filetypes=[
-                ("Video", "*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.mxf"), ("All files", "*.*")]):
-            self.add_clip(p)
+                ("Video", " ".join("*" + e for e in VIDEO)), ("All files", "*.*")]):
+            self.add_clip(str(Path(p)))
 
     def add_clip(self, p):
-        if p not in self.clips.get(0, "end"):
-            self.clips.insert("end", p)
+        if not self.clips.exists(p):
+            self.clips.insert("", "end", iid=p, text=" " + Path(p).name)
             self.marks(p)
             self.todo.put(p)
             self.show_analysis()
 
     def remove(self):
-        for i in reversed(self.clips.curselection()):
-            for known in (self.by_hand, self.analyses, self.outputs, self.timings, self.results, self.real):
-                known.pop(self.clips.get(i), None)
-            self.clips.delete(i)
+        for clip in self.clips.selection():
+            for known in (self.by_hand, self.analyses, self.outputs, self.timings, self.rendering, self.results, self.real):
+                known.pop(clip, None)
+            self.clips.delete(clip)
         self.show_analysis()
 
     def install_resolve(self):
@@ -493,31 +574,22 @@ class App(tk.Tk):
                         folder=Path(self.folder.get()) if self.folder.get() else None,
                         sensitivity=SENS[self.sens.current()], **self.advanced())
 
-    def start_test(self):
-        """About 3 seconds of one clip with the settings as they are now, opened in the default player."""
-        sel = self.clips.curselection() or ((0,) if self.clips.size() == 1 else ())
-        if self.worker or len(sel) != 1:
-            if not self.worker:
-                messagebox.showinfo("TrueCadence", "Select one clip for the test.")
-            return
-        at = simpledialog.askfloat("Test 3 seconds", "Start at (seconds into the clip):", initialvalue=0.0, minvalue=0.0, parent=self)
-        if at is not None:
-            self.start([self.clips.get(sel[0])], at)
-
     def review(self):
         """New frames that may ghost: look at each, tick where the nearest real frame should be used, render again."""
-        sel = [self.clips.get(i) for i in self.clips.curselection()]
+        sel = list(self.clips.selection())
         clip = next((c for c in sel + list(self.results) if c in self.results and self.results[c].risky), None)
         if clip is None or self.worker:
             return
         risky, chosen = self.results[clip].risky, self.real.get(clip, set())
-        w = tk.Toplevel(self)
+        w = tk.Toplevel(self, bg=theme.BG)
+        theme.dark_title(w)
         w.title(f"Frames to check: {Path(clip).name}")
         ttk.Label(w, wraplength=620, text="New frames that may ghost. Click a line to see the frame and to mark it: at marked "
                                           "lines the nearest real frame is used in the next render.").pack(padx=10, pady=8, anchor="w")
         row = ttk.Frame(w)
         row.pack(padx=10, fill="both", expand=True)
-        box = tk.Listbox(row, selectmode="multiple", exportselection=False, width=26, height=14)
+        box = tk.Listbox(row, selectmode="multiple", exportselection=False, width=26, height=14, bg=theme.PANEL, fg=theme.INK, selectbackground=theme.JADE_DARK,
+                         selectforeground="#ffffff", highlightthickness=0, borderwidth=0)
         bar = ttk.Scrollbar(row, command=box.yview)
         box.config(yscrollcommand=bar.set)
         box.pack(side="left", fill="y")
@@ -553,8 +625,7 @@ class App(tk.Tk):
             self.stop = True
             self.go.config(text="Stopping…")
             return
-        sel = self.clips.curselection()  # selected clips only; none selected = all of them
-        clips = clips or [self.clips.get(i) for i in sel] if sel else list(self.clips.get(0, "end"))
+        clips = clips or list(self.clips.selection() or self.clips.get_children())  # none selected = all of them
         if not clips:
             messagebox.showinfo("TrueCadence", "Add a clip first.")
             return
@@ -574,7 +645,8 @@ class App(tk.Tk):
         done = 0
         for n, c in enumerate(clips):
             try:
-                def prog(stage, p, n=n):
+                def prog(stage, p, n=n, c=c):
+                    self.events.put(("state", (c, f"{'Testing' if test_at is not None else 'Rendering'}… {0.15 * p if stage == 'analyse' else 0.15 + 0.85 * p:.0%}")))
                     self.events.put(("bar", (n + (0.15 * p if stage == "analyse" else 0.15 + 0.85 * p)) / len(clips)))
                 one = replace(s, real_frames=tuple(self.real.get(c, ())), **self.hand(c))
                 if test_at is not None:
@@ -586,6 +658,7 @@ class App(tk.Tk):
                 self.events.put(("test" if test_at is not None else "result", (c, r, one)))
             except Exception as e:  # shown to the user; next clip goes on
                 self.events.put(("log", f"{Path(c).name}: {e}"))
+                self.events.put(("state", (c, None if self.stop else "Failed: see the messages")))
             if self.stop:
                 break
         self.events.put(("done", None if self.stop or test_at is not None else (done, len(clips))))
@@ -597,6 +670,9 @@ class App(tk.Tk):
                 self.bar["value"] = v
             elif kind == "log":
                 self.say(v)
+            elif kind == "state":
+                self.rendering[v[0]] = v[1]
+                self.show_analysis()
             elif kind == "reading":
                 self.now = v
                 self.show_analysis()
@@ -613,14 +689,15 @@ class App(tk.Tk):
                 if v and self.focus_displayof() is None:  # the window isn't in front: say it's done
                     notify(f"{v[0]} of {v[1]} clips done")
                     self.bell()
-                self.go.config(text="Render")
                 self.bar["value"] = 0
+                self.show_analysis()
         self.after(100, self.pump)
 
     def finished(self, kind, clip, r, s):
         if clip not in self.by_hand:
             return
         self.analyses[clip] = (stamp(clip), r.analysis)
+        self.rendering[clip] = "Test ready" if kind == "test" else "Done"
         if kind == "result":
             self.results[clip] = r
         mine = self.outputs.setdefault(clip, [])
@@ -630,14 +707,12 @@ class App(tk.Tk):
         name = f"Test {n}: {label} · from {r.start:.1f} s" if kind == "test" else f"Render: {label} · {r.output.name}"
         mine.append((name, r))
         if kind == "test":  # shown next to the original
-            self.clips.selection_clear(0, "end")
-            self.clips.selection_set(self.clips.get(0, "end").index(clip))
-            self.open_analysis()
+            self.clips.selection_set([clip])
         self.show_analysis()
-        if kind == "test" or self.window and self.window.winfo_exists() and self.window.clip == clip:
-            self.window.choose(name)
-        if kind == "test":
-            self.window.play()
+        if self.view.clip == clip:
+            self.view.choose(name)
+            if kind == "test":
+                self.view.play()
 
     def say(self, m):
         self.log.config(state="normal")

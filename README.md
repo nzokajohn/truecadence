@@ -64,7 +64,7 @@ lines. Real output from TrueCadence.*
   of your clip and keep the one that suits it.
 - **Advanced effects**: calm boiling textures, colour jumps, motion blur, camera wobble, film grain, still ends,
   banding, matching the look of another clip, seamless loop. All off by default; see [below](#advanced-effects).
-- **Analysis window**: motion per frame as a graph, what was found and where, a player that compares the original with
+- **Analysis in the window**: motion per frame as a graph, what was found and where, a player that compares the original with
   tests and renders, and marks by hand. See [below](#the-window-explained).
 - **24 → 25 without new frames**: `--conform` plays the clip slightly faster instead (sound stretched, pitch kept).
 - **Output**: H.264 (8-bit), HEVC (keeps 10-bit), ProRes 422 HQ, ProRes 4444 XQ, or numbered EXR or 16-bit PNG frames. Colour tags (Rec.709, Rec.2020, HLG, PQ) and
@@ -184,7 +184,7 @@ with different settings or upscalers and compare:
 .venv/bin/python -m truecadence clip.mp4 --section 240-312 --upscale 2 --upscaler nomos
 ```
 
-In the window: select a clip, **Test 3 seconds…**, type where it starts. The result opens in your player.
+In the window: select a clip, go to a frame, **Test 3 seconds from here**. The result plays next to the original.
 
 **Smoothness check.** When a render is done its file is analysed the same way as the source, and the log says for
 example `smoothness check: uneven frames 20 before, 4 after`. It counts repeated, broken and mistimed frames and jumps.
@@ -236,26 +236,27 @@ source is.
 
 ### Windows and Linux (`run_gui.py`, also runs on macOS)
 
-![Analysis window on Windows](docs/windows_analysis.png)
+![TrueCadence on Windows](docs/windows_analysis.png)
 
-*The Analysis window on Windows: a 3-second test next to the original.*
+*On Windows: a 3-second test next to the original.*
 
-Every clip is analysed as soon as you add it, and what was found is written under the list. **Analysis…** opens the second
-window:
+Drop clips or whole folders anywhere in the window. Every clip is analysed as soon as you add it; the list at the bottom
+shows how many frames need fixing and how far its render is. For the selected clip:
 
 - **Numbers**: repeated frames, mistimed frames and jumps, glitch frames, scene cuts, holds kept. They follow
-  *Sensitivity* in the main window at once.
+  *Sensitivity* at once.
 - **Picture**: **Play** (space bar) runs the clip, without sound. Under **Compare with**, pick a test or a finished render:
   the original is left of the white line, the result right of it. Drag the line.
 - **Test 3 seconds from here** renders a short piece with the settings as they are and plays it next to the original. Make
   several with different settings and switch between them.
-- **Graph**: motion per frame, with the same colours as the numbers. Click to go to a frame, wheel to zoom, **Next problem**
+- **Graph**: motion per frame, with the same colours as the numbers. Click or drag to go to a frame, wheel to zoom, **Next problem**
   to jump from one finding to the next.
-- **Marks by hand**: drag across frames to make everything between the first and the last one new. Right-click a frame: leave
-  it as it is, *New shot starts here*, *Not a cut*, *Repeated frame*. The next render uses them.
+- **Marks by hand**: **Rebuild a stretch** (or Shift + drag on the graph) makes everything between the first and the last
+  frame new; it asks first when that is more than a second. Right-click a frame: leave it as it is, *New shot starts here*, *Not a cut*, *Repeated frame*. The next render uses
+  them, and **Clear marks** shows how many there are.
 
-**Render** does the clips selected in the list, or all of them when none is selected. Both windows remember the last
-settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
+**Render** does the clips selected in the list, or all of them when none is selected. The window remembers the
+last settings and has presets (**Preset**: *Save as…*, *Delete*, *Open with it*), kept in
 `truecadence_settings.json` next to the `models` folder. The Resolve script remembers its last settings too.
 
 ### TrueCadence for Mac

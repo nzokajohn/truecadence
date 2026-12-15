@@ -38,7 +38,7 @@ def main():
             "--add-binary", f"{ff}{SEP}ffmpeg", "--add-binary", f"{fp}{SEP}ffmpeg",
             "--add-data", f"{ROOT / 'LICENSE'}{SEP}.", "--add-data", f"{ROOT / 'NOTICE.md'}{SEP}.",
             "--add-data", f"{ROOT / 'licenses'}{SEP}licenses", "--add-data", f"{ROOT / 'resolve'}{SEP}resolve",
-            "--add-data", f"{ROOT / 'assets'}{SEP}assets", "--exclude-module", "static_ffmpeg",
+            "--add-data", f"{ROOT / 'assets'}{SEP}assets", "--exclude-module", "static_ffmpeg", "--collect-all", "tkinterdnd2",
             "--icon", str(ROOT / "assets" / ("icon.icns" if sys.platform == "darwin" else "icon.ico")),
             "--osx-bundle-identifier", "org.truecadence.app", str(ROOT / "run_gui.py")]
     if os.name == "nt":  # shown under Properties > Details of the .exe

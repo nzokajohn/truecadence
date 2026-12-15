@@ -223,8 +223,9 @@ def _process(path, s, progress, log, cancel, markers, analysis=None) -> Result:
     t0 = time.time()
     a = analysis or analyze(info, lambda p: progress("analyse", p), cancel)
     timing = compute_timing(a, s.sensitivity, s.rebuild, s.keep, s.cuts, s.no_cuts, s.repeats)
-    log(f"  {a.count} frames · {len(timing.cuts)} cuts · {len(timing.duplicates)} repeats · "
-        f"{len(timing.retimed)} retimed · {len(timing.glitches)} glitches")
+    hand = {k for lo, hi in s.rebuild for k in range(lo + 1, hi)}
+    log(f"  {a.count} frames · {len(timing.cuts)} cuts · {len(set(timing.duplicates) - hand)} repeats · "
+        f"{len(timing.retimed)} retimed · {len(timing.glitches)} glitches" + (f" · {len(hand)} rebuilt by hand" if hand else ""))
     ops = make_plan(timing, s.ratio(info))
     first = 0
     if s.section:
