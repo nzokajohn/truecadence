@@ -52,7 +52,7 @@ lines. Real output from TrueCadence.*
 - **Small subjects**: a ball, a cursor or another small thing moving over a still background is followed on its own.
 - **Phone and screen recordings**: clips with a variable frame rate are put on an even clock, and the moments where
   the recording had no new frame are filled with new ones. The sound stays in sync.
-- **Test first**: render about 3 seconds with the current settings before the whole clip.
+- **Test first**: render 5 frames, 1 second or 3 seconds with the current settings before the whole clip.
 - **Smoothness check**: every render is measured like the source and reports how many uneven frames there were before
   and after.
 - **Frames to check**: new frames that may ghost are listed, and at each one you can use the nearest real frame instead.
@@ -184,7 +184,7 @@ with different settings or upscalers and compare:
 .venv/bin/python -m truecadence clip.mp4 --section 240-312 --upscale 2 --upscaler nomos
 ```
 
-In the window: select a clip, go to a frame, **Test 3 seconds from here**. The result plays next to the original.
+In the window: select a clip, go to a frame, **Test from here: 5 frames**. The result plays next to the original.
 
 **Smoothness check.** When a render is done its file is analysed the same way as the source, and the log says for
 example `smoothness check: uneven frames 20 before, 4 after`. It counts repeated, broken and mistimed frames and jumps.
@@ -217,6 +217,7 @@ All off by default: turn on only what a clip needs. In the window, click **Advan
 | Steady camera wobble | `--steady` | Smooths small shakes in AI camera moves; real pans pass through. Crops in 2% |
 | Film grain, grain size | `--grain 1`–`3`, `--gauge 16`/`35`/`65` | Colourless grain on the final picture |
 | Play safe on risky frames | `--safe-risky` | Uses the nearest real frame where a new one would likely ghost |
+| Separate moving subjects (experimental) | `--layers` | Less smear around a fast subject; see [below](#separate-moving-subjects-experimental) |
 | Trim still start and end | `--trim-still` | Cuts frames that stand still at the very start and end, keeping one; sound is cut to match |
 | Remove banding | `--deband` | Smooths the steps in skies and soft gradients of 8-bit footage |
 | Match look to a clip | `--match-look other.mp4` | Matches colour and exposure to another clip |
@@ -228,6 +229,24 @@ All off by default: turn on only what a clip needs. In the window, click **Advan
 
 Extra time on the 121-frame 1080p clip from [Speed](#speed) (timing fix alone: 6 s): motion blur 5× as long, calm
 boiling textures 1.5×, the others a second or two.
+
+### Separate moving subjects (experimental)
+
+![Two new frames of the city demo, option off and on](docs/layers.png)
+
+*Two new frames from the 24 → 240 fps demo, option off and on.*
+
+When something crosses the picture fast, the background around it can smear, because one motion has to fit both. With this
+on, the subject is cut out of the two real frames, the background behind it is rebuilt from the frames just before and
+after, where that spot was free, and the subject is put back on top.
+
+It only steps in where its own checks pass: the frames agree on the background, and the cut-out is the same in both real
+frames. Everywhere else the new frame stays as it was, so on many shots nothing changes. In tests it helped with a clear,
+solid subject over a background that moves evenly; on noisy scenes it rarely stepped in, and on a real shot with a moving
+camera not at all.
+
+It is slow. The 960×540 demo took about 3.5× as long in the Mac app; a busy 1080p shot can take 15× or more, and the
+Python version is slower still. Try it with **Test from here** first.
 
 For the result of Remove banding to keep its fine steps, save as ProRes: H.264 is 8-bit, and HEVC is 10-bit only when the
 source is.
@@ -247,7 +266,7 @@ shows how many frames need fixing and how far its render is. For the selected cl
   *Sensitivity* at once.
 - **Picture**: **Play** (space bar) runs the clip, without sound. Under **Compare with**, pick a test or a finished render:
   the original is left of the white line, the result right of it. Drag the line.
-- **Test 3 seconds from here** renders a short piece with the settings as they are and plays it next to the original. Make
+- **Test from here** (5 frames to compare upscalers, 1 or 3 seconds to judge motion) renders a short piece with the settings as they are and plays it next to the original. Make
   several with different settings and switch between them.
 - **Graph**: motion per frame, with the same colours as the numbers. Click or drag to go to a frame, wheel to zoom, **Next problem**
   to jump from one finding to the next.
@@ -267,7 +286,7 @@ transparency (alpha), and the warning for on-screen text that changes.
 ![TrueCadence main window](docs/app_window.png)
 
 - **Viewer** (top left): plays the clip. Buttons under it: go to start, step back a frame, play, step forward,
-  go to end, loop, and before/after comparison zoom. Time code on the left, frame number on the right.
+  go to end, and before/after comparison zoom. Time code on the left, frame number on the right.
 - **Motion per frame** (the graph under the viewer): how far the picture moves at every frame, one dot per frame.
   Repaired frames are coloured. Pinch or scroll to zoom in, click to jump to a frame.
   - **Rebuild a stretch**: when zoomed in, drag across the graph to draw a box (the green box in the picture). Its
@@ -287,7 +306,7 @@ transparency (alpha), and the warning for on-screen text that changes.
 - **Advanced**: closed by default; the number shows how many options are on.
 - **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**. The note
   after a render has the smoothness check.
-- **Test 3 seconds from the playhead**: renders a short piece with the settings as they are and plays it in the viewer
+- **Test from the playhead** (5 frames to compare upscalers, 1 or 3 seconds to judge motion): renders a short piece with the settings as they are and plays it in the viewer
   next to the original. Make several with different settings; **Showing** switches between them and the full render.
 - **Frames to check**: the new frames that may ghost, also marked red on the graph. Click one to see it, tick
   **Real frame** where the nearest real frame should be used, and render again.

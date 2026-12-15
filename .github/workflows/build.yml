@@ -21,6 +21,9 @@ jobs:
       - run: mkdir shots
       - run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
         continue-on-error: true
+      - run: .venv\Scripts\python tests\layers_test.py
+        env:
+          PYTHONUTF8: "1"
       - run: .venv\Scripts\python tests\window_test.py shots
         env:
           PYTHONUTF8: "1"

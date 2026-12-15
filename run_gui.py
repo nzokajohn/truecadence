@@ -51,6 +51,9 @@ ADVANCED = [
     ("gauge", "Grain size", {"35mm": 35, "16mm": 16, "65/70mm": 65}, "16mm big clumps, 35mm classic, 65/70mm very fine."),
     ("safe_risky", "Play safe on risky frames", None,
      "Where a new frame would likely ghost (fast hands, morphing), the nearest real frame is used instead."),
+    ("layers", "Separate moving subjects (experimental)", None,
+     "Cuts a fast subject out, rebuilds the background behind it from nearby frames and puts it back, so the background smears "
+     "less around it. Works on some shots; the rest stays as it was. Much slower: use Test from here first."),
     ("trim_still", "Trim still start and end", None,
      "Cuts the frames that stand still at the very start and end, keeping one. Sound is cut to match."),
     ("deband", "Remove banding", None,
@@ -360,10 +363,13 @@ class App(tk.Tk, Drop):
                            state="normal" if len(rows) > 1 and not self.worker else "disabled")
         self.view.refresh()
 
-    def test_from(self, clip, frame):
+    def test_from(self, clip, frame, seconds=3):
+        """seconds = 0: 5 frames, for a quick look at an upscaler."""
         a = self.known(clip)
         if a and not self.worker:
-            self.start([clip], frame / a.info.fps)
+            n = min(a.count, max(5, round(seconds * a.info.fps)))
+            lo = max(0, min(frame, a.count - n))
+            self.start([clip], (lo, lo + n - 1))
 
     def build_advanced(self, parent):
         """Closed by default."""
@@ -620,7 +626,7 @@ class App(tk.Tk, Drop):
         ttk.Button(b, text="Render again with these", command=again).pack(side="right")
         self.review_window = w
 
-    def start(self, clips=None, test_at=None):
+    def start(self, clips=None, section=None):
         if self.worker:
             self.stop = True
             self.go.config(text="Stopping…")
@@ -638,30 +644,29 @@ class App(tk.Tk, Drop):
             return
         self.stop = False
         self.go.config(text="Stop")
-        self.worker = threading.Thread(target=self.run, args=(clips, s, test_at), daemon=True)
+        self.worker = threading.Thread(target=self.run, args=(clips, s, section), daemon=True)
         self.worker.start()
 
-    def run(self, clips, s, test_at=None):
+    def run(self, clips, s, section=None):
         done = 0
         for n, c in enumerate(clips):
             try:
                 def prog(stage, p, n=n, c=c):
-                    self.events.put(("state", (c, f"{'Testing' if test_at is not None else 'Rendering'}… {0.15 * p if stage == 'analyse' else 0.15 + 0.85 * p:.0%}")))
+                    self.events.put(("state", (c, f"{'Testing' if section else 'Rendering'}… {0.15 * p if stage == 'analyse' else 0.15 + 0.85 * p:.0%}")))
                     self.events.put(("bar", (n + (0.15 * p if stage == "analyse" else 0.15 + 0.85 * p)) / len(clips)))
                 one = replace(s, real_frames=tuple(self.real.get(c, ())), **self.hand(c))
-                if test_at is not None:
-                    fps = probe(Path(c)).fps
-                    one = replace(one, section=(round(test_at * fps), round((test_at + 3) * fps) - 1))
+                if section:
+                    one = replace(one, section=section)
                 r = process(c, one, prog, lambda m: self.events.put(("log", m)), lambda: self.stop,
                             analysis=self.known(c))
                 done += 1
-                self.events.put(("test" if test_at is not None else "result", (c, r, one)))
+                self.events.put(("test" if section else "result", (c, r, one)))
             except Exception as e:  # shown to the user; next clip goes on
                 self.events.put(("log", f"{Path(c).name}: {e}"))
                 self.events.put(("state", (c, None if self.stop else "Failed: see the messages")))
             if self.stop:
                 break
-        self.events.put(("done", None if self.stop or test_at is not None else (done, len(clips))))
+        self.events.put(("done", None if self.stop or section else (done, len(clips))))
 
     def pump(self):
         while not self.events.empty():

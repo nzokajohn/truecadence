@@ -125,12 +125,11 @@ class AnalysisView(tk.Frame):
         v.pack(side="bottom", fill="x", padx=14 * k, pady=(8 * k, 0))
         self.play_button = ttk.Button(v, text="Play", width=6, command=self.play)
         self.play_button.pack(side="left")
-        self.repeat = tk.BooleanVar(value=True)
-        ttk.Checkbutton(v, text=" Loop", variable=self.repeat).pack(side="left", padx=10 * k)
         ttk.Label(v, text="Compare with").pack(side="left", padx=(6 * k, 6 * k))
-        self.test_button = ttk.Button(v, text="Test 3 seconds from here", command=lambda: self.app.test_from(self.clip, self.at))
-        self.test_button.pack(side="right")
-        ttk.Button(v, text="Open in player", command=self.open_result).pack(side="right", padx=6 * k)
+        for name, seconds in (("3 s", 3), ("1 s", 1), ("5 frames", 0)):
+            ttk.Button(v, text=name, command=lambda s=seconds: self.app.test_from(self.clip, self.at, s)).pack(side="right", padx=(4 * k, 0))
+        ttk.Label(v, text="Test from here").pack(side="right", padx=(12 * k, 2 * k))
+        ttk.Button(v, text="Open in player", command=self.open_result).pack(side="right", padx=(6 * k, 0))
         self.showing = ttk.Combobox(v, state="readonly", width=20)
         self.showing.pack(side="left", fill="x", expand=True)
         self.showing.bind("<<ComboboxSelected>>", lambda e: self.choose())
@@ -399,7 +398,7 @@ class AnalysisView(tk.Frame):
             if not f.still:
                 self.moving(f.at + (self.seen - 1) / f.rate * f.speed * self.a.info.fps)
         if ended:
-            again = not f.still and self.seen and self.repeat.get()
+            again = not f.still and self.seen  # playback always loops
             self.stop()
             if again:
                 self.at = self.first()

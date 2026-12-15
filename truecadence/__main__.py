@@ -42,6 +42,8 @@ def main():
     g.add_argument("--gauge", type=int, choices=[16, 35, 65], default=35, help="grain size: 16, 35 or 65 mm film")
     g.add_argument("--trim-still", action="store_true", help="cut still frames at the very start and end, keeping one")
     g.add_argument("--deband", action="store_true", help="smooth the steps in skies and soft gradients (8-bit sources)")
+    g.add_argument("--layers", action="store_true", help="separate moving subjects (experimental, slow): less smear around "
+                                                         "fast subjects where it works, unchanged elsewhere")
     g.add_argument("--match-look", type=Path, help="match colour and exposure to this clip")
     g.add_argument("--loop", action="store_true", help="the end flows back into the start")
     p.add_argument("--markers", type=Path, help="write review markers (JSON) here (one clip only)")
@@ -95,7 +97,7 @@ def main():
         p.error("--sensitivity must be between 0.5 and 4")
     s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), frames(a.keep),
                  section, real, a.safe_risky, a.shutter, a.deflicker, a.color_match, a.steady, a.grain, a.gauge, a.trim_still,
-                 a.deband, a.match_look, a.loop, a.conform, frames(a.cut), frames(a.no_cut), frames(a.repeat))
+                 a.deband, a.match_look, a.loop, a.conform, frames(a.cut), frames(a.no_cut), frames(a.repeat), layers=a.layers)
     prog = lambda stage, f: None
     if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
         print(f"PID:{os.getpid()}", flush=True)

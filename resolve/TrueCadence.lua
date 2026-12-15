@@ -97,7 +97,8 @@ end
 LISTS.look = look
 local CHECKS = { { "color", "Smooth colour jumps", "--color-match" }, { "steady", "Steady camera wobble", "--steady" },
                  { "risky", "Play safe on risky frames", "--safe-risky" }, { "deband", "Remove banding", "--deband" },
-                 { "trim", "Trim still start and end", "--trim-still" }, { "loop", "Seamless loop", "--loop" } }
+                 { "trim", "Trim still start and end", "--trim-still" }, { "loop", "Seamless loop", "--loop" },
+                 { "layers", "Separate moving subjects (experimental, slow)", "--layers" } }
 
 local ui = resolve:Fusion().UIManager
 local disp = bmd.UIDispatcher(ui)

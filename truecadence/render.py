@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 from . import effects, models
 from .analyze import analyze
+from .layers import Layers
 from .media import SEQUENCES, ClipInfo, Writer, float_frames, probe, suggested_output, to_planes
 from .timing import compute_timing, make_plan, op_source, uneven_frames
 
@@ -64,6 +65,7 @@ class Settings:
     cuts: tuple = ()               # a new shot starts here
     no_cuts: tuple = ()            # a found cut that isn't one
     repeats: tuple = ()            # repeated frame: replace with a new one
+    layers: bool = False           # separate moving subjects (experimental, see layers.py)
 
     def ratio(self, info):
         change = self.out_fps / info.fps if self.out_fps else 1.0
@@ -273,8 +275,10 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
     the start that only feed the loop's end. Returns (path, new frames that may ghost)."""
     dev = device()
     W, H, ratio, times, cuts = info.width, info.height, s.ratio(info), timing.times, set(timing.cuts)
+    broken = set(timing.glitches)
     moving = any(op[0] == "mix" for op in ops) or s.shutter or s.deflicker or head
     interp = Interpolator(dev) if moving else None
+    apart = Layers(interp) if s.layers and moving else None
     up = Upscaler(dev, s.upscale, s.upscaler) if s.upscale > 1 else None
     enc_fps = s.out_fps or info.fps
     tempo = enc_fps / (info.fps * ratio)
@@ -293,7 +297,7 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
     out = Path(s.output) if s.output else suggested_output(info, s.codec, s.folder, "_test" if s.section else "")
     w = Writer(info, out, W * s.upscale, H * s.upscale, enc_fps, len(ops) - head, s.codec, tempo,
                (first + head) / enc_fps * tempo)
-    start = max(0, min(op[1] for op in ops) - 2)  # two spare for calming and motion blur
+    start = max(0, min(op[1] for op in ops) - (6 if apart else 2))  # spare frames for calming, motion blur and layers
     dec = float_frames(info, start)
     frames, clean, next_src, ok, risky, heads = {}, {}, start, False, [], []
 
@@ -324,6 +328,21 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
             clean[i] = effects.deflicker(f, interp.blend(p, n, m), s.deflicker)
         return clean[i]
 
+    def around(x, y):
+        """Up to two more frames on each side of x and y, in the same shot, each showing new motion."""
+        left, right = [x], [y]
+        for i in range(x - 1, max(start, x - 6) - 1, -1):
+            if i + 1 in cuts or len(left) == 3:
+                break
+            if i not in broken and times[left[0]] - times[i] >= 0.5:
+                left.insert(0, i)
+        for i in range(y + 1, min(a.count - 1, y + 6) + 1):
+            if i in cuts or len(right) == 3:
+                break
+            if i not in broken and times[i] - times[right[-1]] >= 0.5:
+                right.append(i)
+        return left + right, len(left) - 1
+
     def real_motion(i):
         """Motion at a real frame and the time it spans, from its neighbours (one side at shot ends), or None."""
         if between(i, 1):
@@ -347,9 +366,14 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
                 x, y = frame(op[1]), frame(op[2])
                 m, real = interp.motion(x, y, op[3]), None
                 img, flow = interp.blend(x, y, m), (m, max(0.25, times[op[2]] - times[op[1]]))
+                risk = interp.risk
+                if apart:
+                    near, i = around(op[1], op[2])
+                    gap = times[op[2]] - times[op[1]]
+                    img = apart(img, [frame(n) for n in near], [(times[n] - times[op[1]]) / gap for n in near], i, near, op[3])
                 chosen = any(abs(p - at) < 0.49 / ratio for p in s.real_frames)
-                if (interp.risk > RISKY or chosen) and j >= head:
-                    risky.append((j - head, at, interp.risk, thumb(img)))
+                if (risk > RISKY or chosen) and j >= head:
+                    risky.append((j - head, at, risk, thumb(img)))
                     if s.safe_risky or chosen:
                         img, real = (x, op[1]) if op[3] < 0.5 else (y, op[2])
             if s.shutter:
@@ -379,6 +403,8 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
                 progress(j / len(ops))
         w.finish()
         ok = True
+        if apart:
+            log(f"  moving subjects separated in {apart.used} new frames")
     finally:
         dec.close()
         if not ok:

@@ -120,9 +120,20 @@ w.play()
 wait(lambda: not w.feed, "paused picture")
 shot(app, "analysis")
 
+# 5 frames, next to the end of the clip: still 5, and played round and round
+app.test_from(clip, w.a.count - 1, 0)
+wait(lambda: not app.worker and len(app.shown(clip)) == 2, "5-frame test")
+r = app.shown(clip)[-1][1]
+assert 8 <= r.frames <= 10, r.frames
+time_up = time.time() + 1.5  # several times its length
+wait(lambda: time.time() > time_up, "looping")
+assert w.feed, "playback stopped at the end"
+w.play()
+wait(lambda: not w.feed, "paused picture")
+
 # The whole clip, and the last settings
 app.start([clip])
-wait(lambda: not app.worker and len(app.shown(clip)) == 2, "render")
+wait(lambda: not app.worker and len(app.shown(clip)) == 3, "render")
 r = app.results[clip]
 assert r.output.exists() and r.uneven_before == 161 and r.uneven_after == 0, (r.uneven_before, r.uneven_after)
 assert app.clips.set(clip, "state") == "Done"
