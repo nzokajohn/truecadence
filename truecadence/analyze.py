@@ -26,6 +26,7 @@ class Analysis:
     brightness: list = field(default_factory=list)
     ncc: list = field(default_factory=lambda: [1.0])        # layout correlation with the previous frame
     skip_diff: list = field(default_factory=lambda: [0.0])  # gray difference of frame i against i-2
+    shift: list = field(default_factory=lambda: [(0.0, 0.0)])  # how the whole picture moved (x, y), px at analysis width
     subject: list = field(default_factory=list)              # (x, y) centre of what moves in front of a still background
 
 
@@ -210,6 +211,8 @@ def analyze(info: ClipInfo, progress=lambda p: None, cancel=lambda: False, every
                 a.ncc.append(correlation(reduce4(prev, w, h), reduce4(cur, w, h)))
                 back, fwd = Blocks(prev, cur), Blocks(cur, prev)
                 step, res = back.summarize()
+                u = back.unique
+                a.shift.append((-float(np.median(back.fx[u])), -float(np.median(back.fy[u]))) if u.sum() >= 8 else (0.0, 0.0))
                 a.ratio.append(math.nan if prev_back is None else time_ratio(prev_back, fwd))
                 prev_back = back
                 a.diff.append(float(np.abs(prev.astype(np.int16) - cur).mean()))

@@ -23,6 +23,28 @@ UPSCALER_NOTES = {
 }
 SENS = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0]
 SENS_LABELS = ["0.5×", "0.75×", "Default", "1.25×", "1.5×", "1.75×", "2×", "2.5×", "3×", "4×"]
+# Advanced: key, name, choices (label -> value; None = a tick box), what it does. All off by default.
+ADVANCED = [
+    ("deflicker", "Calm boiling textures", {"Off": 0, "Light": 1, "Strong": 2},
+     "Steadies shimmering skin, hair, grass and green-screen edges in AI clips. Renders take about 1.5× as long."),
+    ("color_match", "Smooth colour jumps", None,
+     "Eases sudden exposure or colour steps where AI generations were joined."),
+    ("shutter", "Motion blur", {"Off": 0, "45°": 45, "90°": 90, "180°": 180, "270°": 270, "360°": 360},
+     "Camera-like blur from the real motion. 180° is the film look. Skip it if the clip already has blur. The slowest one: up to 5× as long."),
+    ("steady", "Steady camera wobble", None,
+     "Smooths small shakes in AI camera moves; real pans pass through. Crops in 2%."),
+    ("grain", "Film grain", {"Off": 0, "Light": 1, "Medium": 2, "Heavy": 3},
+     "Colourless film grain on the final picture. Hides the plastic look of AI upscales."),
+    ("gauge", "Grain size", {"35mm": 35, "16mm": 16, "65/70mm": 65}, "16mm big clumps, 35mm classic, 65/70mm very fine."),
+    ("safe_risky", "Play safe on risky frames", None,
+     "Where a new frame would likely ghost (fast hands, morphing), the nearest real frame is used instead."),
+    ("trim_still", "Trim still start and end", None,
+     "Cuts the frames that stand still at the very start and end, keeping one. Sound is cut to match."),
+    ("deband", "Remove banding", None,
+     "Smooths the steps in skies and soft gradients of 8-bit footage. Use ProRes or HEVC for grading."),
+    ("loop", "Seamless loop", None,
+     "The end flows back into the start, for loops and backgrounds. The clip gets up to 0.5 s shorter."),
+]
 PREFS = models.models_dir().parent / "truecadence_settings.json"  # last settings, presets, start preset
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
@@ -110,6 +132,10 @@ class App(tk.Tk):
         ttk.Checkbutton(pr, text="Open with this preset", variable=self.start_with,
                         command=self.set_start).pack(side="left", padx=8)
 
+        self.advanced_button = ttk.Button(f, command=self.toggle_advanced)
+        self.advanced_button.grid(row=10, column=1, sticky="w", **pad)
+        self.build_advanced(f)
+
         g = ttk.Frame(f)
         g.grid(row=12, column=1, columnspan=2, sticky="ew", **pad)
         self.go = ttk.Button(g, text="Render", command=self.start)  # the selected clips, or all when none is selected
@@ -134,7 +160,8 @@ class App(tk.Tk):
             self.say(f"AI models are downloaded on first use into {models.models_dir()}")
         for w in (self.slow, self.codec, self.sens):
             w.bind("<<ComboboxSelected>>", lambda e: self.sync())
-        self.folder.trace_add("write", lambda *_: self.sync())
+        for v in (self.folder, self.look, *self.adv.values()):
+            v.trace_add("write", lambda *_: self.sync())
         self.prefs = load_prefs()
         start = self.prefs["presets"].get(self.prefs.get("start"))
         self.set_state(start if start is not None else self.prefs["last"])
@@ -144,11 +171,56 @@ class App(tk.Tk):
             self.createcommand("::tk::mac::Quit", self.close)  # Cmd-Q doesn't go through the window's close button
         self.after(100, self.pump)
 
+    def build_advanced(self, parent):
+        """A panel on the right, closed by default."""
+        self.panel = p = ttk.LabelFrame(parent, text="Advanced: off by default, turn on only what a clip needs", padding=8)
+        self.adv, self.look = {}, tk.StringVar()
+        row = 0
+
+        def note(text):
+            ttk.Label(p, text=text, wraplength=400, foreground="gray").grid(row=row + 1, column=0, columnspan=2, sticky="w",
+                                                                            padx=(18, 0), pady=(0, 5))
+        for key, name, choices, text in ADVANCED:
+            self.adv[key] = tk.StringVar(value=next(iter(choices))) if choices else tk.BooleanVar()
+            if choices:
+                ttk.Label(p, text=name).grid(row=row, column=0, sticky="w")
+                ttk.Combobox(p, textvariable=self.adv[key], values=list(choices), state="readonly", width=9).grid(
+                    row=row, column=1, sticky="e")
+            else:
+                ttk.Checkbutton(p, text=name, variable=self.adv[key]).grid(row=row, column=0, columnspan=2, sticky="w")
+            note(text)
+            row += 2
+        ttk.Label(p, text="Match look to a clip").grid(row=row, column=0, sticky="w")
+        b = ttk.Frame(p)
+        b.grid(row=row, column=1, sticky="e")
+        ttk.Button(b, text="Choose…", command=self.choose_look).pack(side="left")
+        ttk.Button(b, text="Clear", command=lambda: self.look.set("")).pack(side="left", padx=(4, 0))
+        note("Matches colour and exposure of every clip to the one you pick. That clip itself is left as it is.")
+        self.look_name = ttk.Label(p, wraplength=400)
+        self.look_name.grid(row=row + 2, column=0, columnspan=2, sticky="w", padx=(18, 0))
+
+    def toggle_advanced(self):
+        if self.panel.winfo_manager():
+            self.panel.grid_forget()
+        else:
+            self.panel.grid(row=0, column=3, rowspan=15, sticky="n", padx=(12, 0))
+        self.sync()
+
+    def choose_look(self):
+        if p := filedialog.askopenfilename(title="Clip with the look to match"):
+            self.look.set(p)
+
+    def advanced(self):
+        """Values for Settings."""
+        d = {key: choices[self.adv[key].get()] if choices else self.adv[key].get() for key, _, choices, _ in ADVANCED}
+        return {**d, "look": Path(self.look.get()) if self.look.get() else None}
+
     # Settings: the last ones are remembered; presets are named copies; one preset can be what the window opens with.
     def state(self):
         return {"rate": self.rate.get(), "custom": self.custom.get(), "slow": self.slow.get(),
                 "upscale": self.upscale.get(), "upscaler": self.upscaler.get(), "codec": self.codec.get(),
-                "folder": self.folder.get(), "sensitivity": self.sens.get()}
+                "folder": self.folder.get(), "sensitivity": self.sens.get(), "look": self.look.get(),
+                **{k: v.get() for k, v in self.adv.items()}}
 
     def set_state(self, d):
         for key, box in (("rate", self.rate), ("slow", self.slow), ("upscale", self.upscale),
@@ -157,12 +229,17 @@ class App(tk.Tk):
                 box.set(d[key])
         self.custom.set(d.get("custom", self.custom.get()))
         self.folder.set(d.get("folder", self.folder.get()))
+        d = complete(d)
+        self.look.set(d["look"])
+        for key, _, choices, _ in ADVANCED:
+            if not choices or d[key] in choices:
+                self.adv[key].set(d[key])
         self.sync()
 
     def refresh_presets(self):
         names = sorted(self.prefs["presets"], key=str.lower)
         self.preset["values"] = names
-        now = next((n for n in names if self.prefs["presets"][n] == self.state()), "")
+        now = next((n for n in names if complete(self.prefs["presets"][n]) == self.state()), "")
         self.preset.set(now)
         self.start_with.set(bool(now) and self.prefs.get("start") == now)
 
@@ -229,6 +306,9 @@ class App(tk.Tk):
     def sync(self):
         if hasattr(self, "prefs"):
             self.refresh_presets()
+        on = sum(bool(v) for k, v in self.advanced().items() if k != "gauge")
+        self.advanced_button.config(text=("▾ " if self.panel.winfo_manager() else "▸ ") + "Advanced" + (f" ({on} on)" if on else ""))
+        self.look_name.config(text=Path(self.look.get()).name if self.look.get() else "")
         custom = self.rate.get() == "Custom…"
         for w in (self.custom_entry, self.custom_label):
             (w.pack(side="left", padx=4) if custom else w.pack_forget())
@@ -264,6 +344,8 @@ class App(tk.Tk):
     def settings(self):
         r = self.rate.get()
         fps = None
+        if self.look.get() and not Path(self.look.get()).is_file():
+            raise ValueError("The clip chosen under Match look can't be found.")
         if r == "Custom…":
             fps = float(self.custom.get().replace(",", "."))
             if not 1 <= fps <= 240:
@@ -275,7 +357,7 @@ class App(tk.Tk):
         return Settings(out_fps=fps, slow=[1, 2, 4][self.slow.current()], upscale=up,
                         upscaler=UPSCALERS[self.upscaler.get()], codec=codec,
                         folder=Path(self.folder.get()) if self.folder.get() else None,
-                        sensitivity=SENS[self.sens.current()])
+                        sensitivity=SENS[self.sens.current()], **self.advanced())
 
     def start_test(self):
         """About 3 seconds of one clip with the settings as they are now, opened in the default player."""
@@ -399,6 +481,11 @@ class App(tk.Tk):
         self.log.insert("end", m + "\n")
         self.log.see("end")
         self.log.config(state="disabled")
+
+
+def complete(saved):
+    """Saved settings, with Advanced off where they are from before it existed."""
+    return {"look": "", **{k: next(iter(c)) if c else False for k, _, c, _ in ADVANCED}, **saved}
 
 
 def open_file(path):

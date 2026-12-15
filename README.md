@@ -11,15 +11,31 @@ first time it is needed, checked against a fixed SHA-256, and kept on your compu
 
 *Top: a ball hopping across bars, animated at 16 fps and padded to 24 fps by repeating every other frame, plus two
 frozen frames: the motion stutters. Bottom: the same clip after TrueCadence at 50 fps. It found the 64 repeated
-frames, put the real ones back on an even clock and made every in-between frame new. Full quality:
+frames, followed the ball to put every real frame back on an even clock, and made the in-between frames new.
+Smoothness check: 161 uneven frames before, 0 after. Full quality:
 [pingpong_compare.mp4](docs/pingpong_compare.mp4). Try it yourself with
 [pingpong_original.mp4](docs/pingpong_original.mp4), or make it with `docs/make_pingpong.py`.*
+
+![24 fps against 240 fps, slowed down](docs/city.gif)
+
+*24 → 240 fps, slowed 4.8× so the difference shows. Top: the 24 fps original, 24 pictures a second. Bottom: the same
+clip after TrueCadence, with 9 new frames between every two real ones. Full quality, first at real speed, then 4× slower with
+every frame of the 240 shown: [city_compare.mp4](docs/city_compare.mp4). The files themselves:
+[city_24fps.mp4](docs/city_24fps.mp4) and [city_240fps.mp4](docs/city_240fps.mp4) (at real speed, 240 fps needs a screen
+that can show it). Made with `--fps 240`; 855 new frames took 26 s on an Apple M-series Mac. Against the same scene
+drawn at a true 240 fps the result measures 35 dB on average. The last few frames of a clip hold the last picture: there is
+nothing after it to move toward.*
 
 ![Timing fix and frame-rate conversion](docs/timing.png)
 
 *A camera pan shot at 16 fps and padded to 24 fps by repeating frames. Each picture stacks the same line of pixels
 from every frame, top to bottom, over 1.5 seconds: repeated frames show as stair steps, smooth motion as straight
 lines. Real output from TrueCadence.*
+
+![Variable frame rate recording, before and after](docs/variable_rate.png)
+
+*The same view of a recording with a variable frame rate, where about a third of the frames are missing. Smoothness check:
+83 uneven frames before, 2 after.*
 
 ![Upscaler comparison](docs/upscale.png)
 
@@ -42,6 +58,8 @@ lines. Real output from TrueCadence.*
   sound is kept as a second track.
 - **AI upscale**: 2× or 4×, with SPAN or Nomos2. Each upscaler draws detail its own way: try them on a short piece
   of your clip and keep the one that suits it.
+- **Advanced effects**: calm boiling textures, colour jumps, motion blur, camera wobble, film grain, still ends,
+  banding, matching the look of another clip, seamless loop. All off by default; see [below](#advanced-effects).
 - **Output**: H.264 (8-bit), HEVC (keeps 10-bit) or ProRes 422 HQ. Colour tags (Rec.709, Rec.2020, HLG, PQ) and
   phone rotation are kept, sound is carried over.
 
@@ -175,12 +193,43 @@ its picture; mark lines and click **Render again with these**.
 laptop lid still sleeps). When the batch is done and the window isn't in front, you get a notice (macOS and Linux) and
 a sound. On Linux this uses `systemd-inhibit` and `notify-send` if they are installed.
 
+## Advanced effects
+
+All off by default: turn on only what a clip needs. In the window, click **Advanced**; the Resolve script has the same ones.
+
+| In the window | Command line | What it does |
+|---|---|---|
+| Calm boiling textures | `--deflicker 1` or `2` | Steadies shimmering skin, hair, grass and green-screen edges in AI clips |
+| Smooth colour jumps | `--color-match` | Eases sudden exposure or colour steps where AI generations were joined |
+| Motion blur | `--shutter 180` | Camera-like blur from the real motion; 180° is the film look |
+| Steady camera wobble | `--steady` | Smooths small shakes in AI camera moves; real pans pass through. Crops in 2% |
+| Film grain, grain size | `--grain 1`–`3`, `--gauge 16`/`35`/`65` | Colourless grain on the final picture |
+| Play safe on risky frames | `--safe-risky` | Uses the nearest real frame where a new one would likely ghost |
+| Trim still start and end | `--trim-still` | Cuts frames that stand still at the very start and end, keeping one; sound is cut to match |
+| Remove banding | `--deband` | Smooths the steps in skies and soft gradients of 8-bit footage |
+| Match look to a clip | `--match-look other.mp4` | Matches colour and exposure to another clip |
+| Seamless loop | `--loop` | The end flows back into the start; the clip gets up to 0.5 s shorter |
+
+![Motion blur, film grain, match look and remove banding, off and on](docs/advanced.png)
+
+*Real output, off and on.*
+
+Extra time on the 121-frame 1080p clip from [Speed](#speed) (timing fix alone: 6 s): motion blur 5× as long, calm
+boiling textures 1.5×, the others a second or two.
+
+For the result of Remove banding to keep its fine steps, save as ProRes: H.264 is 8-bit, and HEVC is 10-bit only when the
+source is.
+
 ## The window, explained
 
-These pictures are of **TrueCadence for Mac**, which has every option. The window in this repository
-(`run_gui.py`) is simpler: it has frame rate, slow motion, upscale, format, folder, sensitivity,
-the 3-second test and the frames-to-check list, and the rebuild and keep options are on the command line. The effects under **Advanced** are Mac only. Its **Render** does the clips selected in its list, or all of them when none is selected. Both windows
-remember the last settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
+These pictures are of **TrueCadence for Mac**. The window in this repository (`run_gui.py`, Windows, macOS and Linux) is
+plainer but has the same settings: frame rate, slow motion, upscale, format, folder, sensitivity, **Advanced** (opens on
+the right), presets, the 3-second test and the frames-to-check list. Rebuild and keep are on its command line. Only in the
+Mac app: the viewer with the motion graph, the Apple upscaler, ProRes 4444, EXR and PNG sequences with alpha, and the
+24 → 25 speed-up without new frames.
+
+**Render** does the clips selected in the list, or all of them when none is selected. Both windows remember the last
+settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
 `truecadence_settings.json` next to the `models` folder. The Resolve script remembers its last settings too.
 
 ![TrueCadence main window](docs/app_window.png)
@@ -224,7 +273,7 @@ remember the last settings and have presets (**Preset**: *Save as…*, *Delete*,
 - **Calm boiling textures**: steadies shimmering skin, hair, grass and green-screen edges in AI clips.
 - **Smooth colour jumps**: eases sudden exposure or colour steps where AI generations were joined.
 - **Motion blur**: camera-like blur from the real motion; the angle sets how long it is (180° is the film look).
-- **Alpha background**: for clips with transparency; the colour behind the alpha.
+- **Alpha background** (Mac app only): for clips with transparency; the colour behind the alpha.
 - **Steady camera wobble**: smooths small shakes in AI camera moves; real pans pass through. Crops in 2%.
 - **Film grain**: colourless grain on the final picture, from 16mm to 65/70mm.
 - **Play safe on risky frames**: where a new frame would likely smear (fast hands, morphing), the nearest real frame
@@ -284,7 +333,7 @@ Restart Resolve if it was open. Install again if you move or re-clone the folder
 1. On the Edit page, select clips (or park the playhead on one), then **Workspace → Scripts → TrueCadence**.
 2. Pick the settings, the same as in the window: frame rate (timeline rate, same as source, a preset, or Custom
    1–240), speed (normal, ½ or ¼ slow motion), AI upscale (SPAN or Nomos2), format (ProRes 422 HQ, HEVC, H.264),
-   sensitivity, and *Play safe on risky frames*. Click **Render**. The window shows progress; **Cancel** stops it and deletes the half-written file.
+   sensitivity, and the Advanced effects (*Match look* offers the other clips being processed). Click **Render**. The window shows progress; **Cancel** stops it and deletes the half-written file.
 3. Each result is saved next to the original as `clip_truecadence_50fps.mov` (never overwriting anything) and:
    - **timeline clips**: added as a new take on the same clip, in sync. Right-click → **Take Selector** to switch
      between the original and the fixed take;

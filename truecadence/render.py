@@ -14,7 +14,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import models
+from . import effects, models
 from .analyze import analyze
 from .media import ClipInfo, Writer, float_frames, probe, suggested_output, to_planes
 from .timing import compute_timing, make_plan, op_source, uneven_frames
@@ -48,6 +48,17 @@ class Settings:
     section: tuple | None = None   # (first, last) source frame: render only this piece (a test)
     real_frames: tuple = ()        # source positions where the nearest real frame is used instead of a new one
     safe_risky: bool = False       # do that at every new frame that may ghost
+    # Advanced, all off by default (effects.py)
+    shutter: float = 0             # motion blur: shutter angle in degrees
+    deflicker: int = 0             # calm boiling textures: 1 light, 2 strong
+    color_match: bool = False      # smooth sudden colour or exposure steps (extension joins always are)
+    steady: bool = False           # smooth small camera wobble, crops in 2%
+    grain: int = 0                 # film grain: 1 light, 2 medium, 3 heavy
+    gauge: int = 35                # its size: 16, 35 or 65 (mm)
+    trim_still: bool = False       # cut the frames that stand still at the start and end, keeping one
+    deband: bool = False           # smooth the steps in soft gradients (8-bit sources)
+    look: Path | None = None       # match colour and exposure to this clip
+    loop: bool = False             # the end flows back into the start; the clip gets up to 0.5 s shorter
 
     def ratio(self, info):
         return (self.out_fps / info.fps if self.out_fps else 1.0) * max(1, self.slow)
@@ -67,20 +78,20 @@ class Interpolator:
         from .rife import load
         self.dev = dev
         self.net = load(str(models.path("rife"))).to(dev)
-        self.cache = None
+        self.cache = {}
 
     @torch.no_grad()
-    def __call__(self, a, b, phase):  # a, b: (3, H, W) RGB 0-1 on device
+    def motion(self, a, b, phase, area=AREA):  # a, b: (3, H, W) RGB 0-1 on device
+        """(flow, mask) at full size: pixels to a (0, 1) and to b (2, 3); share taken from a."""
         _, h, w = a.shape
-        s = min(1.0, math.sqrt(self.AREA / (w * h)))
+        s = min(1.0, math.sqrt(area / (w * h)))
         fw, fh = max(8, round(w * s)), max(8, round(h * s))
         pw, ph = (fw + 63) // 64 * 64, (fh + 63) // 64 * 64
-        if self.cache is None or self.cache[0] != (pw, ph):
+        if (pw, ph) not in self.cache:
             ys, xs = torch.meshgrid(torch.linspace(-1, 1, ph), torch.linspace(-1, 1, pw), indexing="ij")
-            grid = torch.stack((xs, ys))[None].to(self.dev)
-            scale = torch.tensor([2 / (pw - 1), 2 / (ph - 1)], device=self.dev).view(1, 2, 1, 1)
-            self.cache = ((pw, ph), grid, scale)
-        _, grid, scale = self.cache
+            self.cache[pw, ph] = (torch.stack((xs, ys))[None].to(self.dev),
+                                  torch.tensor([2 / (pw - 1), 2 / (ph - 1)], device=self.dev).view(1, 2, 1, 1))
+        grid, scale = self.cache[pw, ph]
 
         def small(x):
             x = x[None] if (fw, fh) == (w, h) else F.interpolate(x[None], (fh, fw), mode="bilinear", antialias=True,
@@ -92,19 +103,20 @@ class Interpolator:
         if (fw, fh) != (w, h):
             flow = F.interpolate(flow, (h, w), mode="bilinear", align_corners=False)
             mask = F.interpolate(mask, (h, w), mode="bilinear", align_corners=False)
-        flow = flow * torch.tensor([w / fw, h / fh] * 2, device=self.dev).view(1, 4, 1, 1)  # -> full-size pixels
-        ys, xs = torch.meshgrid(torch.arange(h, device=self.dev, dtype=torch.float32),
-                                torch.arange(w, device=self.dev, dtype=torch.float32), indexing="ij")
+        return flow[0] * torch.tensor([w / fw, h / fh] * 2, device=self.dev).view(4, 1, 1), mask[0]
 
-        def warp(img, fx, fy):  # border clamp = RIFE's replicate padding
-            g = torch.stack(((xs + fx) * 2 / (w - 1) - 1, (ys + fy) * 2 / (h - 1) - 1), -1)[None].clamp(-1, 1)
-            return F.grid_sample(img[None], g, mode="bilinear", padding_mode="zeros", align_corners=True)[0]
-        m = mask[0]
-        wa, wb = warp(a, flow[0, 0], flow[0, 1]), warp(b, flow[0, 2], flow[0, 3])
+    @torch.no_grad()
+    def blend(self, a, b, motion):
+        flow, m = motion
+        ys, xs = effects.grid(*a.shape[1:], self.dev)
+        wa, wb = effects.sample(a, xs + flow[0], ys + flow[1]), effects.sample(b, xs + flow[2], ys + flow[3])
         # Risk of ghosting: share of pixels taken from both frames where the two moved pictures disagree.
         unsure = (m[0] > 0.15) & (m[0] < 0.85) & ((wa[1] - wb[1]).abs() > 0.1)
         self.risk = float(unsure[2::4, 2::4].float().mean())
         return m * wa + (1 - m) * wb
+
+    def __call__(self, a, b, phase):
+        return self.blend(a, b, self.motion(a, b, phase))
 
 
 class Upscaler:
@@ -209,9 +221,17 @@ def _process(path, s, progress, log, cancel, markers) -> Result:
         s = replace(s, section=(lo, min(a.count - 1, max(lo + 1, s.section[1]))))
         inside = [j for j, op in enumerate(ops) if s.section[0] - 1e-6 <= op_source(op) <= s.section[1] + 1e-6]
         first, ops = inside[0], ops[inside[0]:inside[-1] + 1]
-    out, risky = render(info, ops, s, lambda p: progress("render", p), cancel, first)
+    elif s.trim_still and timing.still_head + timing.still_tail:
+        inside = [j for j, op in enumerate(ops)
+                  if timing.still_head - 1e-6 <= op_source(op) <= a.count - 1 - timing.still_tail + 1e-6]
+        log(f"  still frames trimmed: {inside[0]} at the start, {len(ops) - 1 - inside[-1]} at the end")
+        first, ops = inside[0], ops[inside[0]:inside[-1] + 1]
+    # Loop: the first frames are blended into the last ones, then dropped, so the end runs into the start.
+    head = min(12, max(1, round((s.out_fps or info.fps) / 2)), len(ops) // 4) if s.loop and not s.section else 0
+    out, risky = render(info, a, timing, ops, s, lambda p: progress("render", p), cancel, first, head, log)
+    ops = ops[head:]
     if markers:
-        write_markers(markers, timing, s.ratio(info), len(ops), risky)
+        write_markers(markers, timing, s.ratio(info), len(ops), risky, first + head)
     mixes = sum(op[0] == "mix" for op in ops)
     log(f"  -> {out} ({len(ops)} frames, {mixes} new) in {time.time() - t0:.0f} s")
     if risky:
@@ -234,50 +254,114 @@ def thumb(img, width=360):
     return b"P6 %d %d 255\n" % (p.shape[1], p.shape[0]) + p.tobytes()
 
 
-def render(info: ClipInfo, ops, s: Settings, progress, cancel, first=0):
-    """Writes the file. first: output frames of the whole plan before ops[0] (a section's sound starts there).
-    Returns (path, new frames that may ghost)."""
+@torch.no_grad()
+def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=0, head=0, log=print):
+    """Writes the file. first: output frames of the whole plan before ops[0] (the sound starts there); head: frames at
+    the start that only feed the loop's end. Returns (path, new frames that may ghost)."""
     dev = device()
-    interp = Interpolator(dev) if any(op[0] == "mix" for op in ops) else None
+    W, H, ratio, times, cuts = info.width, info.height, s.ratio(info), timing.times, set(timing.cuts)
+    moving = any(op[0] == "mix" for op in ops) or s.shutter or s.deflicker or head
+    interp = Interpolator(dev) if moving else None
     up = Upscaler(dev, s.upscale, s.upscaler) if s.upscale > 1 else None
-    ow, oh = info.width * s.upscale, info.height * s.upscale
     enc_fps = s.out_fps or info.fps
-    tempo = enc_fps / (info.fps * s.ratio(info))
-    out = Path(s.output) if s.output else suggested_output(info, s.codec, s.folder, "_test" if s.section else "")
-    w = Writer(info, out, ow, oh, enc_fps, len(ops), s.codec, tempo, first / enc_fps * tempo)
-    start = min(op[1] for op in ops)
-    dec = float_frames(info, start)
-    frames, next_src, ok, risky = {}, start, False, []
+    tempo = enc_fps / (info.fps * ratio)
 
-    def frame(i):
+    gains = look = None
+    if s.color_match or timing.seams:  # a generation join usually jumps in colour too
+        means, shape = effects.plane_means(info)
+        found = effects.color_jump_gains(means, timing.cuts, info.fps, shape, None if s.color_match else timing.seams)
+        if found:
+            gains = torch.from_numpy(found[0]).to(dev)
+            log(f"  {len(found[1])} colour jump{'s' if len(found[1]) > 1 else ''} smoothed")
+    if s.look and Path(s.look).resolve() != info.path.resolve():  # the reference itself is left as it is
+        look = effects.look_transfer(effects.look_stats(info), effects.look_stats(probe(s.look)))
+    steady = effects.steady_corrections(a, timing.cuts, info.fps, W) if s.steady else None
+
+    out = Path(s.output) if s.output else suggested_output(info, s.codec, s.folder, "_test" if s.section else "")
+    w = Writer(info, out, W * s.upscale, H * s.upscale, enc_fps, len(ops) - head, s.codec, tempo,
+               (first + head) / enc_fps * tempo)
+    start = max(0, min(op[1] for op in ops) - 2)  # two spare for calming and motion blur
+    dec = float_frames(info, start)
+    frames, clean, next_src, ok, risky, heads = {}, {}, start, False, [], []
+
+    def raw(i):
         nonlocal next_src
         while next_src <= i:
             b = dec.read()
             if b is None:  # stream shorter than the analysis saw: hold the last frame
                 return frames[max(frames)]
-            frames[next_src] = torch.from_numpy(to_planes(b, info.width, info.height)[RGB].copy()).to(dev)
+            f = torch.from_numpy(to_planes(b, W, H)[RGB].copy()).to(dev)
+            if gains is not None and next_src < len(gains):
+                f = f * gains[next_src].view(3, 1, 1)
+            if s.deband and info.bit_depth <= 8:
+                f = effects.deband(f)
+            frames[next_src] = look(f) if look else f
             next_src += 1
         return frames[i]
+
+    def between(i, gap):  # frame i has a neighbour on both sides in its own shot, far enough apart to show motion
+        return 0 < i < a.count - 1 and i not in cuts and i + 1 not in cuts and times[i + 1] - times[i - 1] >= gap
+
+    def frame(i):
+        if not s.deflicker or not between(i, 0.5):
+            return raw(i)
+        if i not in clean:
+            p, f, n = raw(i - 1), raw(i), raw(i + 1)
+            m = interp.motion(p, n, (times[i] - times[i - 1]) / (times[i + 1] - times[i - 1]), Interpolator.AREA / 4)
+            clean[i] = effects.deflicker(f, interp.blend(p, n, m), s.deflicker)
+        return clean[i]
+
+    def real_motion(i):
+        """Motion at a real frame and the time it spans, from its neighbours (one side at shot ends), or None."""
+        if between(i, 1):
+            x, y = i - 1, i + 1
+        elif i + 1 < a.count and i + 1 not in cuts and times[i + 1] - times[i] >= 0.5:
+            x, y = i, i + 1
+        elif i > 0 and i not in cuts and times[i] - times[i - 1] >= 0.5:
+            x, y = i - 1, i
+        else:
+            return None
+        gap = times[y] - times[x]
+        return interp.motion(frame(x), frame(y), (times[i] - times[x]) / gap, Interpolator.AREA / 4), gap
     try:
         for j, op in enumerate(ops):
             if cancel():
                 raise RuntimeError("Cancelled")
+            at, flow = op_source(op), None
             if op[0] == "copy":
-                img = frame(op[1])
+                img, real = frame(op[1]), op[1]
             else:
-                a, b = frame(op[1]), frame(op[2])
-                img, at = interp(a, b, op[3]), op_source(op)
-                chosen = any(abs(x - at) < 0.49 / s.ratio(info) for x in s.real_frames)
-                if interp.risk > RISKY or chosen:
-                    risky.append((j, at, interp.risk, thumb(img)))
+                x, y = frame(op[1]), frame(op[2])
+                m, real = interp.motion(x, y, op[3]), None
+                img, flow = interp.blend(x, y, m), (m, max(0.25, times[op[2]] - times[op[1]]))
+                chosen = any(abs(p - at) < 0.49 / ratio for p in s.real_frames)
+                if (interp.risk > RISKY or chosen) and j >= head:
+                    risky.append((j - head, at, interp.risk, thumb(img)))
                     if s.safe_risky or chosen:
-                        img = a if op[3] < 0.5 else b
+                        img, real = (x, op[1]) if op[3] < 0.5 else (y, op[2])
+            if s.shutter:
+                flow = flow if real is None else real_motion(real)
+                if flow:
+                    (f, _), gap = flow
+                    img = effects.motion_blur(img, (f[2:] - f[:2]) * (s.shutter / 360 / (ratio * gap)))
+            if steady is not None:
+                i, q = int(at), at - int(at)
+                dx, dy = steady[i] * (1 - q) + steady[min(i + 1, a.count - 1)] * q
+                img = effects.shift_frame(img, float(dx), float(dy))
+            if j < head:
+                heads.append(img)
+                continue
+            k = j - (len(ops) - head)
+            if k >= 0 and head:
+                img = interp(img, heads[k], (k + 1) / (head + 1))
             if up:
                 img = up(img)
+            if s.grain:
+                img = effects.add_grain(img, s.grain, j, s.gauge)
             w.write(img[GBR].float().cpu().numpy())
-            low = op[1]
-            for k in [k for k in frames if k < low - 8]:  # ponytail: keeps 8 frames back; ops only walk forward
-                del frames[k]
+            for store in (frames, clean):  # ponytail: keeps 8 frames back; ops only walk forward
+                for k in [k for k in store if k < op[1] - 8]:
+                    del store[k]
             if j % 4 == 0:
                 progress(j / len(ops))
         w.finish()
@@ -291,12 +375,12 @@ def render(info: ClipInfo, ops, s: Settings, progress, cancel, first=0):
     return out, risky
 
 
-def write_markers(path, timing, ratio, frames, risky=()):
+def write_markers(path, timing, ratio, frames, risky=(), skipped=0):
     """{"markers": [{"frame", "duration", "kind", "note"}]}: green 'repaired' runs, blue 'cut', cyan 'seam', red 'risky'."""
     import json
 
     def at(src):
-        return min(frames - 1, max(0, round(timing.times[src] * ratio)))
+        return min(frames - 1, max(0, round(timing.times[src] * ratio) - skipped))
     marks = []
     fixed = sorted(set(timing.duplicates) | set(timing.glitches))
     i = 0

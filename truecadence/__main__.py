@@ -28,6 +28,17 @@ def main():
     p.add_argument("--use-real", default="", help="e.g. 131.5,140: at these source positions use the nearest real frame "
                                                    "instead of a new one (positions as listed under 'may ghost')")
     p.add_argument("--safe-risky", action="store_true", help="do that at every new frame that may ghost")
+    g = p.add_argument_group("advanced (all off by default)")
+    g.add_argument("--deflicker", type=int, choices=[0, 1, 2], default=0, help="calm boiling textures: 1 light, 2 strong")
+    g.add_argument("--color-match", action="store_true", help="smooth sudden colour or exposure jumps")
+    g.add_argument("--shutter", type=float, default=0, help="motion blur: shutter angle 1-360 (180 = film look)")
+    g.add_argument("--steady", action="store_true", help="smooth small camera wobble (crops in 2%%)")
+    g.add_argument("--grain", type=int, choices=[0, 1, 2, 3], default=0, help="film grain: 1 light, 2 medium, 3 heavy")
+    g.add_argument("--gauge", type=int, choices=[16, 35, 65], default=35, help="grain size: 16, 35 or 65 mm film")
+    g.add_argument("--trim-still", action="store_true", help="cut still frames at the very start and end, keeping one")
+    g.add_argument("--deband", action="store_true", help="smooth the steps in skies and soft gradients (8-bit sources)")
+    g.add_argument("--match-look", type=Path, help="match colour and exposure to this clip")
+    g.add_argument("--loop", action="store_true", help="the end flows back into the start")
     p.add_argument("--markers", type=Path, help="write review markers (JSON) here (one clip only)")
     p.add_argument("--progress", action="store_true", help="print progress lines (used by the Resolve script)")
     p.add_argument("--log", type=Path, help="write all output to this file (window apps have no console)")
@@ -39,6 +50,8 @@ def main():
     if a.selftest:
         from .timing import self_test
         self_test()
+        from .effects import self_test
+        self_test()
         return
     if a.install_resolve:
         from .resolve import install
@@ -48,6 +61,10 @@ def main():
         p.error("--fps must be between 1 and 240")
     if (a.output or a.markers) and len(a.clips) != 1:
         p.error("-o and --markers take one clip")
+    if not 0 <= a.shutter <= 360:
+        p.error("--shutter must be between 0 and 360")
+    if a.match_look and not a.match_look.is_file():
+        p.error(f"--match-look: no such file: {a.match_look}")
     section = None
     if a.section:
         lo, _, hi = a.section.partition("-")
@@ -70,7 +87,8 @@ def main():
     if not 0.5 <= a.sensitivity <= 4:
         p.error("--sensitivity must be between 0.5 and 4")
     s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), keep,
-                 section, real, a.safe_risky)
+                 section, real, a.safe_risky, a.shutter, a.deflicker, a.color_match, a.steady, a.grain, a.gauge, a.trim_still,
+                 a.deband, a.match_look, a.loop)
     prog = lambda stage, f: None
     if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
         print(f"PID:{os.getpid()}", flush=True)

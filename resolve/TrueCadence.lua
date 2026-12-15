@@ -81,26 +81,23 @@ CODEC[#CODEC + 1] = { "HEVC · keeps 10-bit", "hevc", "mp4" }
 CODEC[#CODEC + 1] = { "H.264 · 8-bit (plays everywhere)", "h264", "mp4" }
 local SENS = { { "0.5×", 0.5 }, { "0.75×", 0.75 }, { "Default", 1 }, { "1.25×", 1.25 }, { "1.5×", 1.5 }, { "1.75×", 1.75 }, { "2×", 2 }, { "3×", 3 }, { "4×", 4 } }
 local LISTS = { src = SOURCES, fps = FPS, speed = SPEED, upscale = UPSCALE, upscaler = UPSCALER, codec = CODEC, sens = SENS }
-local CHECKS = { { "risky", "Play safe on risky frames", "--safe-risky" } }
-if MAC then
-    LISTS.blur = { { "Off", 0 }, { "45°", 45 }, { "90°", 90 }, { "180°", 180 }, { "270°", 270 }, { "360°", 360 } }
-    LISTS.calm = { { "Off", 0 }, { "Light", 1 }, { "Strong", 2 } }
-    LISTS.grain = { { "Off", 0 }, { "Light", 1 }, { "Medium", 2 }, { "Heavy", 3 } }
-    LISTS.gauge = { { "35mm", 35 }, { "16mm", 16 }, { "65/70mm", 65 } }
-    -- Match look: any clip being processed (as in the app, the reference itself is left as it is).
-    local look, seen = { { "Off", false } }, {}
-    for _, s in ipairs(SOURCES) do
-        for _, j in ipairs(s[2]) do
-            local mpi = j.it and j.it:GetMediaPoolItem() or j.mpi
-            local path = mpi:GetClipProperty("File Path")
-            if path and path ~= "" and not seen[path] then seen[path] = true; look[#look + 1] = { mpi:GetName(), path } end
-        end
+LISTS.blur = { { "Off", 0 }, { "45°", 45 }, { "90°", 90 }, { "180°", 180 }, { "270°", 270 }, { "360°", 360 } }
+LISTS.calm = { { "Off", 0 }, { "Light", 1 }, { "Strong", 2 } }
+LISTS.grain = { { "Off", 0 }, { "Light", 1 }, { "Medium", 2 }, { "Heavy", 3 } }
+LISTS.gauge = { { "35mm", 35 }, { "16mm", 16 }, { "65/70mm", 65 } }
+-- Match look: any clip being processed (as in the app, the reference itself is left as it is).
+local look, seen = { { "Off", false } }, {}
+for _, s in ipairs(SOURCES) do
+    for _, j in ipairs(s[2]) do
+        local mpi = j.it and j.it:GetMediaPoolItem() or j.mpi
+        local path = mpi:GetClipProperty("File Path")
+        if path and path ~= "" and not seen[path] then seen[path] = true; look[#look + 1] = { mpi:GetName(), path } end
     end
-    LISTS.look = look
-    CHECKS = { { "color", "Smooth colour jumps", "--color-match" }, { "steady", "Steady camera wobble", "--steady" },
-               { "risky", "Play safe on risky frames", "--safe-risky" }, { "deband", "Remove banding", "--deband" },
-               { "trim", "Trim still start and end", "--trim-still" }, { "loop", "Seamless loop", "--loop" } }
 end
+LISTS.look = look
+local CHECKS = { { "color", "Smooth colour jumps", "--color-match" }, { "steady", "Steady camera wobble", "--steady" },
+                 { "risky", "Play safe on risky frames", "--safe-risky" }, { "deband", "Remove banding", "--deband" },
+                 { "trim", "Trim still start and end", "--trim-still" }, { "loop", "Seamless loop", "--loop" } }
 
 local ui = resolve:Fusion().UIManager
 local disp = bmd.UIDispatcher(ui)
@@ -118,13 +115,11 @@ local rows = {
     row("Format", combo("codec")),
     row("Sensitivity", combo("sens")),
 }
-if MAC then
-    rows[#rows + 1] = ui:Label{ Text = "Advanced (off by default; turn on only what a clip needs)", Weight = 0 }
-    rows[#rows + 1] = row("Motion blur", combo("blur"))
-    rows[#rows + 1] = row("Calm boiling textures", combo("calm"))
-    rows[#rows + 1] = row("Film grain", combo("grain"), combo("gauge"))
-    rows[#rows + 1] = row("Match look to", combo("look"))
-end
+rows[#rows + 1] = ui:Label{ Text = "Advanced (off by default; turn on only what a clip needs)", Weight = 0 }
+rows[#rows + 1] = row("Motion blur", combo("blur"))
+rows[#rows + 1] = row("Calm boiling textures", combo("calm"))
+rows[#rows + 1] = row("Film grain", combo("grain"), combo("gauge"))
+rows[#rows + 1] = row("Match look to", combo("look"))
 for i = 1, #CHECKS, 2 do
     local pair = { ui:CheckBox{ ID = CHECKS[i][1], Text = CHECKS[i][2] } }
     if CHECKS[i + 1] then pair[2] = ui:CheckBox{ ID = CHECKS[i + 1][1], Text = CHECKS[i + 1][2] } end
@@ -133,7 +128,7 @@ end
 rows[#rows + 1] = ui:Label{ ID = "status", Text = "Saved next to the original. Timeline clips get it as a new take.", WordWrap = true, Weight = 0 }
 rows[#rows + 1] = ui:Slider{ ID = "bar", Minimum = 0, Maximum = 1000, Value = 0, Enabled = false, Weight = 0 }  -- progress bar
 rows[#rows + 1] = ui:HGroup{ ui:HGap(0, 1), ui:Button{ ID = "cancel", Text = "Cancel" }, ui:Button{ ID = "go", Text = "Render", Default = true } }
-local win = disp:AddWindow({ ID = "SF", WindowTitle = "TrueCadence", Geometry = { 400, 200, 560, MAC and 640 or 430 } }, ui:VGroup(rows))
+local win = disp:AddWindow({ ID = "SF", WindowTitle = "TrueCadence", Geometry = { 400, 200, 560, 640 } }, ui:VGroup(rows))
 local w = win:GetItems()
 for id, list in pairs(LISTS) do for _, e in ipairs(list) do w[id]:AddItem(e[1]) end end
 w.sens.CurrentIndex = 2
@@ -167,11 +162,11 @@ end
 local function sync()
     w.custom.Enabled = FPS[w.fps.CurrentIndex + 1][2] == "custom"
     w.upscaler.Enabled = w.upscale.CurrentIndex > 0
-    if MAC then w.gauge.Enabled = w.grain.CurrentIndex > 0 end
+    w.gauge.Enabled = w.grain.CurrentIndex > 0
 end
 function win.On.fps.CurrentIndexChanged() sync() end
 function win.On.upscale.CurrentIndexChanged() sync() end
-if MAC then function win.On.grain.CurrentIndexChanged() sync() end end
+function win.On.grain.CurrentIndexChanged() sync() end
 sync()
 local timer = ui:Timer{ ID = "tick", Interval = 250 }
 
@@ -335,15 +330,12 @@ function win.On.go.Clicked()
     if opts.slow > 1 then f[#f + 1] = "--slow " .. opts.slow end
     if speed == "conform" then f[#f + 1] = "--conform" end
     opts.lengthChanges = opts.slow > 1 or speed == "conform"
-    if MAC then
-        if pick("blur")[2] > 0 then f[#f + 1] = "--shutter " .. pick("blur")[2] end
-        if pick("calm")[2] > 0 then f[#f + 1] = "--deflicker " .. pick("calm")[2] end
-        if pick("grain")[2] > 0 then f[#f + 1] = "--grain " .. pick("grain")[2] .. " --gauge " .. pick("gauge")[2] end
-        if pick("look")[2] then f[#f + 1] = "--match-look " .. q(pick("look")[2]) end
-        opts.lengthChanges = opts.lengthChanges or w.loop.Checked or w.trim.Checked
-    else
-        f[#f + 1] = "--progress"
-    end
+    if pick("blur")[2] > 0 then f[#f + 1] = "--shutter " .. pick("blur")[2] end
+    if pick("calm")[2] > 0 then f[#f + 1] = "--deflicker " .. pick("calm")[2] end
+    if pick("grain")[2] > 0 then f[#f + 1] = "--grain " .. pick("grain")[2] .. " --gauge " .. pick("gauge")[2] end
+    if pick("look")[2] then f[#f + 1] = "--match-look " .. q(pick("look")[2]) end
+    opts.lengthChanges = opts.lengthChanges or w.loop.Checked or w.trim.Checked
+    if not MAC then f[#f + 1] = "--progress" end
     for _, c in ipairs(CHECKS) do if w[c[1]].Checked then f[#f + 1] = c[3] end end
     flags = table.concat(f, " ")
     for id in pairs(LISTS) do w[id].Enabled = false end
