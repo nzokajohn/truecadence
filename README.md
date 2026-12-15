@@ -60,7 +60,10 @@ lines. Real output from TrueCadence.*
   of your clip and keep the one that suits it.
 - **Advanced effects**: calm boiling textures, colour jumps, motion blur, camera wobble, film grain, still ends,
   banding, matching the look of another clip, seamless loop. All off by default; see [below](#advanced-effects).
-- **Output**: H.264 (8-bit), HEVC (keeps 10-bit) or ProRes 422 HQ. Colour tags (Rec.709, Rec.2020, HLG, PQ) and
+- **Analysis window**: motion per frame as a graph, what was found and where, a player that compares the original with
+  tests and renders, and marks by hand. See [below](#the-window-explained).
+- **24 → 25 without new frames**: `--conform` plays the clip slightly faster instead (sound stretched, pitch kept).
+- **Output**: H.264 (8-bit), HEVC (keeps 10-bit), ProRes 422 HQ, ProRes 4444 XQ, or numbered EXR or 16-bit PNG frames. Colour tags (Rec.709, Rec.2020, HLG, PQ) and
   phone rotation are kept, sound is carried over.
 
 ## How it works
@@ -88,7 +91,8 @@ python fetch.py
 GPU), fetches FFmpeg if you don't have it, and downloads the models (about 60 MB) into `models/`.
 `python fetch.py --no-models` skips the models; they then download on first use.
 
-On Windows use `py fetch.py` if `python` is not found.
+**On Windows, without typing:** double-click `install_windows.bat` (once, and again after an update), then
+`start_windows.bat` to open the window. In a terminal, use `py fetch.py` if `python` is not found.
 
 ## 2. Run
 
@@ -121,6 +125,9 @@ source frames and they are kept exactly as they are:
 ```
 .venv/bin/python -m truecadence clip.mp4 --sensitivity 3 --keep 140,212
 ```
+
+**More marks by hand**: `--cut 96` (a new shot starts here), `--no-cut 96` (that is not a cut), `--repeat 51` (this frame is
+a repeat). In the window: right-click a frame on the graph.
 
 Results go next to the original as `clip_truecadence.mp4` (or into `--out` / the chosen folder). Nothing is ever
 overwritten.
@@ -222,15 +229,34 @@ source is.
 
 ## The window, explained
 
-These pictures are of **TrueCadence for Mac**. The window in this repository (`run_gui.py`, Windows, macOS and Linux) is
-plainer but has the same settings: frame rate, slow motion, upscale, format, folder, sensitivity, **Advanced** (opens on
-the right), presets, the 3-second test and the frames-to-check list. Rebuild and keep are on its command line. Only in the
-Mac app: the viewer with the motion graph, the Apple upscaler, ProRes 4444, EXR and PNG sequences with alpha, and the
-24 → 25 speed-up without new frames.
+### Windows and Linux (`run_gui.py`, also runs on macOS)
+
+![Analysis window on Windows](docs/windows_analysis.png)
+
+*The Analysis window on Windows: a 3-second test next to the original.*
+
+Every clip is analysed as soon as you add it, and what was found is written under the list. **Analysis…** opens the second
+window:
+
+- **Numbers**: repeated frames, mistimed frames and jumps, glitch frames, scene cuts, holds kept. They follow
+  *Sensitivity* in the main window at once.
+- **Picture**: **Play** (space bar) runs the clip, without sound. Under **Compare with**, pick a test or a finished render:
+  the original is left of the white line, the result right of it. Drag the line.
+- **Test 3 seconds from here** renders a short piece with the settings as they are and plays it next to the original. Make
+  several with different settings and switch between them.
+- **Graph**: motion per frame, with the same colours as the numbers. Click to go to a frame, wheel to zoom, **Next problem**
+  to jump from one finding to the next.
+- **Marks by hand**: drag across frames to make everything between the first and the last one new. Right-click a frame: leave
+  it as it is, *New shot starts here*, *Not a cut*, *Repeated frame*. The next render uses them.
 
 **Render** does the clips selected in the list, or all of them when none is selected. Both windows remember the last
 settings and have presets (**Preset**: *Save as…*, *Delete*, *Open with this preset*), kept in
 `truecadence_settings.json` next to the `models` folder. The Resolve script remembers its last settings too.
+
+### TrueCadence for Mac
+
+A separate native app with the same engine and settings. Only there: Apple's upscaler, EXR and PNG sequences as a *source*,
+transparency (alpha), and the warning for on-screen text that changes.
 
 ![TrueCadence main window](docs/app_window.png)
 
@@ -332,7 +358,7 @@ Restart Resolve if it was open. Install again if you move or re-clone the folder
 
 1. On the Edit page, select clips (or park the playhead on one), then **Workspace → Scripts → TrueCadence**.
 2. Pick the settings, the same as in the window: frame rate (timeline rate, same as source, a preset, or Custom
-   1–240), speed (normal, ½ or ¼ slow motion), AI upscale (SPAN or Nomos2), format (ProRes 422 HQ, HEVC, H.264),
+   1–240), speed (normal, ½ or ¼ slow motion, 24 → 25 without new frames), AI upscale (SPAN or Nomos2), format (ProRes 422 HQ, ProRes 4444 XQ, HEVC, H.264),
    sensitivity, and the Advanced effects (*Match look* offers the other clips being processed). Click **Render**. The window shows progress; **Cancel** stops it and deletes the half-written file.
 3. Each result is saved next to the original as `clip_truecadence_50fps.mov` (never overwriting anything) and:
    - **timeline clips**: added as a new take on the same clip, in sync. Right-click → **Take Selector** to switch

@@ -24,6 +24,11 @@ def main():
                                                   "between them new (for a jump or broken stretch; source frame numbers)")
     p.add_argument("--keep", default="", help="e.g. 140,212: leave these source frames exactly as they are "
                                                "(dismiss detections you don't want smoothed)")
+    p.add_argument("--cut", default="", help="e.g. 96: a new shot starts at these source frames")
+    p.add_argument("--no-cut", default="", help="e.g. 96: these found cuts are not cuts")
+    p.add_argument("--repeat", default="", help="e.g. 51: these frames repeat the one before: replace them with new ones")
+    p.add_argument("--conform", action="store_true", help="24 -> 25: reach a rate up to 5%% higher by playing slightly faster, "
+                                                          "without new frames (sound stretched, pitch kept)")
     p.add_argument("--section", default="", help="e.g. 240-312: render only these source frames (a quick test)")
     p.add_argument("--use-real", default="", help="e.g. 131.5,140: at these source positions use the nearest real frame "
                                                    "instead of a new one (positions as listed under 'may ghost')")
@@ -83,12 +88,14 @@ def main():
         if not (lo.isdigit() and hi.isdigit() and int(hi) > int(lo) + 1):
             p.error(f"--rebuild: '{r}' is not in-out with at least one frame between, e.g. 120-135")
         rebuild.append((int(lo), int(hi)))
-    keep = tuple(int(k) for k in a.keep.split(",") if k.strip().isdigit())
+
+    def frames(text):
+        return tuple(int(k) for k in text.split(",") if k.strip().isdigit())
     if not 0.5 <= a.sensitivity <= 4:
         p.error("--sensitivity must be between 0.5 and 4")
-    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), keep,
+    s = Settings(a.fps, a.slow, a.upscale, a.upscaler, a.codec, a.out, a.sensitivity, a.output, tuple(rebuild), frames(a.keep),
                  section, real, a.safe_risky, a.shutter, a.deflicker, a.color_match, a.steady, a.grain, a.gauge, a.trim_still,
-                 a.deband, a.match_look, a.loop)
+                 a.deband, a.match_look, a.loop, a.conform, frames(a.cut), frames(a.no_cut), frames(a.repeat))
     prog = lambda stage, f: None
     if a.progress:  # read by the Resolve script (PID for Cancel, then percentages)
         print(f"PID:{os.getpid()}", flush=True)

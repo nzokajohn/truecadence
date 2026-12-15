@@ -8,6 +8,34 @@ on:
     tags: ["v*"]
 
 jobs:
+  # A real Windows computer sets it up the way a user does, then the window is driven with a real clip.
+  windows-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: .\install_windows.bat
+      - run: .venv\Scripts\python -m pip install pillow
+      - run: mkdir shots
+      - run: .venv\Scripts\python tests\window_test.py shots
+        env:
+          PYTHONUTF8: "1"
+      - name: The start file opens the window
+        shell: pwsh
+        run: |
+          .\start_windows.bat
+          Start-Sleep 25
+          $p = Get-Process pythonw | Where-Object MainWindowTitle -eq "TrueCadence"
+          if (-not $p) { throw "no window" }
+          $p | Stop-Process
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-test-pictures
+          path: shots
+
   build:
     strategy:
       fail-fast: false

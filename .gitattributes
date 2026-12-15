@@ -1,0 +1,2 @@
+# Windows needs CRLF line ends in these, also in the ZIP GitHub makes
+*.bat -text

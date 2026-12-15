@@ -70,8 +70,9 @@ def follow_subject(a, s, e):
     return step, ratio
 
 
-def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
-    """rebuild: (in, out) source frame pairs: both kept, every frame between them made new."""
+def compute_timing(a, sensitivity=1.0, rebuild=(), keep=(), cuts=(), no_cuts=(), repeats=()) -> Timing:
+    """Marks by hand, in source frames. rebuild: (in, out) pairs, both kept, every frame between them made new; keep:
+    leave as it is; cuts: a new shot starts here; no_cuts: a found cut that isn't one; repeats: replace with a new frame."""
     sens = min(4.0, max(0.5, sensitivity))
     n = a.count
     t = Timing(times=[float(i) for i in range(n)])
@@ -87,6 +88,7 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             flash = len(a.ncc) == n and a.ncc[k] > 0.8 and a.ncc[k + 1] > 0.8
             if via > max(4, 3 * a.skip_diff[k + 1]) and via > 3 * median(around) and not flash:
                 t.glitches.append(k)
+    t.glitches = [g for g in t.glitches if g not in keep]
     glitchy = {x for g in t.glitches for x in (g, g + 1)}
 
     # 1. Cuts.
@@ -112,6 +114,9 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             light_changes.append(i)
         if (strong or (fast_cut and not same_layout)) and i - (t.cuts[-1] if t.cuts else -10) >= 2:
             t.cuts.append(i)
+
+    if cuts or no_cuts:
+        t.cuts = sorted(set(t.cuts) - set(no_cuts) | {c for c in cuts if 0 < c < n})
 
     # 2. Per shot.
     bounds = [0] + t.cuts + [n]
@@ -342,6 +347,11 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=()) -> Timing:
             t.times[k] = float(k)
             t.duplicates = [d for d in t.duplicates if d != k]
             t.retimed = [r for r in t.retimed if r != k]
+    for k in sorted(repeats):
+        if 0 < k < n and k not in keep and k not in t.duplicates:
+            t.times[k] = t.times[k - 1]
+            t.retimed = [r for r in t.retimed if r != k]
+            t.duplicates.append(k)
     for lo, hi in rebuild:
         if 0 <= lo and hi < n and hi - lo > 1 and t.times[hi] > t.times[lo]:
             for k in range(lo + 1, hi):
@@ -519,6 +529,9 @@ def self_test():
     tv = compute_timing(v)
     assert abs(tv.times[20] - 20.4) < 0.1 and all(i == 20 or abs(tv.times[i] - i) < 0.1 for i in range(n))
     assert compute_timing(v, keep=[20]).times[20] == 20.0 and 20 not in compute_timing(v, keep=[20]).retimed
+    m = compute_timing(v, cuts=[20], repeats=[30])
+    assert 20 in m.cuts and 30 in m.duplicates and m.times[30] == m.times[29], "marks by hand ignored"
+    assert compute_timing(c, no_cuts=[10]).cuts == []
     rb = compute_timing(v, rebuild=[(10, 15)])  # in/out kept, 11-14 made new between them
     plan = make_plan(rb, 1.0)
     assert all(k in rb.duplicates for k in range(11, 15)) and not any(op[0] == "copy" and 11 <= op[1] <= 14 for op in plan)

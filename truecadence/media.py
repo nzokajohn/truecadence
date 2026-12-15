@@ -2,7 +2,7 @@
 source's own transfer curve (SDR, HLG or PQ values pass through untouched)."""
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -55,6 +55,19 @@ class ClipInfo:
     color_label: str = ""
     variable: bool = False  # variable frame rate: read onto a steady `fps` clock by its time stamps
 
+    def inputs(self):
+        return sequence_input(self.path, self.fps)
+
+
+def sequence_input(path, fps):
+    """ffmpeg input for a file, or for a folder of numbered frames (an image sequence this program wrote)."""
+    path = Path(path)
+    if not path.is_dir():
+        return ["-i", str(path)]
+    f = min(p for p in path.iterdir() if p.suffix in (".png", ".exr"))
+    name = f.name.replace("%", "%%")
+    return ["-framerate", str(fps), "-start_number", "1", "-i", str(path.as_posix()).replace("%", "%%") + "/" + name[:-8] + "%04d" + f.suffix]
+
 
 STANDARD_RATES = [(24000 / 1001, "24000/1001"), (24, "24"), (25, "25"), (30000 / 1001, "30000/1001"), (30, "30"),
                   (48, "48"), (50, "50"), (60000 / 1001, "60000/1001"), (60, "60"), (90, "90"), (100, "100"),
@@ -83,8 +96,12 @@ def frame_filter(info, chain):
     return f"fps={info.fps_rational},{chain}" if info.variable else chain
 
 
-def probe(path) -> ClipInfo:
+def probe(path, fps=24.0) -> ClipInfo:
+    """fps: the rate of an image sequence (a folder), which carries none."""
     path = Path(path)
+    if path.is_dir():
+        files = sorted(p for p in path.iterdir() if p.suffix in (".png", ".exr"))
+        return replace(probe(files[0]), path=path, fps=fps, fps_rational=str(fps), frames=len(files), duration=len(files) / fps)
     _, ffprobe = tools()
     j = json.loads(run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]))
     streams = j.get("streams", [])
@@ -163,15 +180,36 @@ class Reader:
 
 
 def gray_frames(info: ClipInfo, w: int, h: int, every=1) -> Reader:
-    return Reader(["-i", str(info.path), "-an", "-sn", "-fps_mode", "passthrough",
+    return Reader([*info.inputs(), "-an", "-sn", "-fps_mode", "passthrough",
                    "-vf", frame_filter(info, (f"select='not(mod(n\\,{every}))'," if every > 1 else "") + f"scale={w}:{h}:flags=area,format=gray")], w * h)
 
 
 def float_frames(info: ClipInfo, start=0) -> Reader:
     """start: first source frame to hand over (earlier ones are decoded but never converted or sent)."""
     vf = (f"trim=start_frame={start}," if start else "") + f"scale=in_color_matrix={info.matrix}:in_range={info.range},format=gbrpf32le"
-    return Reader(["-i", str(info.path), "-an", "-sn", "-fps_mode", "passthrough", "-vf", frame_filter(info, vf)],
+    return Reader([*info.inputs(), "-an", "-sn", "-fps_mode", "passthrough", "-vf", frame_filter(info, vf)],
                   3 * info.width * info.height * 4)
+
+
+def viewer_frames(info: ClipInfo, i: int, w: int, h: int, rate: float, result=None, count=None) -> Reader:
+    """8-bit RGB pictures for the viewer from source frame i on, at `rate` per second of the finished file. result: a render
+    of this clip (see render.Result): each picture then has the original on top and the result, at the same moment, below."""
+    speed = result.speed if result else 1.0
+
+    def shape(chain):
+        return f"{chain}setpts=(PTS-STARTPTS),fps={rate:.6f},scale={w}:{h},setsar=1,format=rgb24"
+    if info.variable:  # its clock comes from the time stamps: count from the start
+        args, first = info.inputs(), frame_filter(info, f"trim=start_frame={i},setpts=(PTS-STARTPTS)/{speed:.9f},")
+    else:
+        args = (["-ss", f"{(i - 0.5) / info.fps:.6f}"] if i else []) + info.inputs()
+        first = f"setpts=(PTS-STARTPTS)/{speed:.9f},"
+    graph = f"[0:v:0]{shape(first)}[a]"
+    if result:
+        at = (i / info.fps - result.start) / speed - 0.5 / result.fps
+        args += (["-ss", f"{at:.6f}"] if at > 0 else []) + sequence_input(result.output, result.fps)
+        graph += f";[1:v:0]{shape('')}[b];[a][b]vstack=shortest=1[o]"
+    return Reader(args + ["-filter_complex", graph, "-map", "[o]" if result else "[a]", "-pix_fmt", "rgb24", "-an", "-sn"]
+                  + (["-frames:v", str(count)] if count else []), w * h * 3 * (2 if result else 1))
 
 
 def to_planes(b: bytes, w: int, h: int) -> np.ndarray:
@@ -182,7 +220,11 @@ CODECS = {
     "h264": ("H.264 · 8-bit (plays everywhere)", "mp4"),
     "hevc": ("HEVC · keeps 10-bit", "mp4"),
     "prores": ("ProRes 422 HQ · 10-bit (for editing)", "mov"),
+    "prores4444": ("ProRes 4444 XQ · 10-bit, full colour", "mov"),
+    "exr": ("EXR sequence · half float (VFX, grading)", "exr"),
+    "png": ("PNG sequence · 16-bit", "png"),
 }
+SEQUENCES = ("exr", "png")  # a folder of numbered frames, without sound
 
 
 def codec_args(codec: str, bit_depth: int):
@@ -191,7 +233,19 @@ def codec_args(codec: str, bit_depth: int):
     if codec == "hevc":
         return ("yuv420p10le" if bit_depth > 8 else "yuv420p"), ["-c:v", "libx265", "-crf", "18", "-preset", "medium",
                                                                  "-tag:v", "hvc1", "-x265-params", "log-level=error"]
+    if codec == "prores4444":
+        return "yuv444p10le", ["-c:v", "prores_ks", "-profile:v", "5", "-vendor", "apl0"]
     return "yuv422p10le", ["-c:v", "prores_ks", "-profile:v", "3"]
+
+
+def sequence_args(codec: str, info: ClipInfo, out: Path):
+    """Numbered frames from 1. The values stay in the source's own curve and primaries; PNG records which ones."""
+    file = str(out / f"{out.name.replace('%', '%%')}.%04d.{codec}").replace(str(out), str(out).replace("%", "%%"), 1)
+    if codec == "exr":
+        return ["-c:v", "exr", "-format", "1", "-compression", "3", "-start_number", "1", file]
+    tag = dict(zip(info.color_tags[::2], info.color_tags[1::2]))
+    return ["-vf", f"setparams=color_primaries={tag['-color_primaries']}:color_trc={tag['-color_trc']},format=rgb48be",
+            "-c:v", "png", "-start_number", "1", file]
 
 
 class Writer:
@@ -204,7 +258,7 @@ class Writer:
         args = [ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gbrpf32le", "-s", f"{w}x{h}",
                 "-framerate", rate, "-i", "-"]
         audio = []
-        if info.audio_codec:
+        if info.audio_codec and codec not in SEQUENCES:
             args += (["-ss", str(skip)] if skip > 0 else []) + ["-i", str(info.path)]
             keep = ["copy"] if info.audio_codec == "aac" else ["aac", "-b:a:1", "256k"]
             if abs(tempo - 1) < 1e-6:
@@ -220,13 +274,21 @@ class Writer:
                                              "-metadata:s:a:1", "title=Original (not stretched)",
                                              "-disposition:a:0", "default", "-disposition:a:1", "0"]
             audio += ["-t", str(frames / enc_fps)]  # sound never runs past the picture
+        if codec in SEQUENCES:
+            out.mkdir(parents=True)
+            args += sequence_args(codec, info, out)
+        else:
+            args += self.video_args(codec, info, w, h) + info.color_tags + audio
+            args += (["-movflags", "+faststart"] if out.suffix == ".mp4" else []) + [str(out)]
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NOWINDOW)
+
+    @staticmethod
+    def video_args(codec, info, w, h):
         pix, cargs = codec_args(codec, info.bit_depth)
         cw = w if "444" in pix else w // 2 * 2
         ch = h // 2 * 2 if "420" in pix else h
         crop = "" if (cw, ch) == (w, h) else f"crop={cw}:{ch}:0:0,"  # 4:2:0 needs even sizes: drop, never stretch
-        args += ["-map", "0:v:0", "-vf", f"{crop}scale=out_color_matrix={info.matrix}:out_range={info.range},format={pix}"]
-        args += cargs + info.color_tags + audio + (["-movflags", "+faststart"] if out.suffix == ".mp4" else []) + [str(out)]
-        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NOWINDOW)
+        return ["-map", "0:v:0", "-vf", f"{crop}scale=out_color_matrix={info.matrix}:out_range={info.range},format={pix}", *cargs]
 
     def write(self, planes: np.ndarray):
         try:
@@ -254,7 +316,8 @@ def suggested_output(info: ClipInfo, codec: str, folder: Path | None = None, ext
     ext = CODECS[codec][1]
     base = info.path.stem + ("" if folder else "_truecadence") + extra
     d = Path(folder) if folder else info.path.parent
-    out, n = d / f"{base}.{ext}", 2
+    ext = "" if codec in SEQUENCES else "." + ext  # a sequence is a folder
+    out, n = d / f"{base}{ext}", 2
     while out.exists() or out.resolve() == info.path.resolve():
-        out, n = d / f"{base}_{n}.{ext}", n + 1
+        out, n = d / f"{base}_{n}{ext}", n + 1
     return out

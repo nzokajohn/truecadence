@@ -16,7 +16,7 @@ import torch.nn.functional as F
 
 from . import effects, models
 from .analyze import analyze
-from .media import ClipInfo, Writer, float_frames, probe, suggested_output, to_planes
+from .media import SEQUENCES, ClipInfo, Writer, float_frames, probe, suggested_output, to_planes
 from .timing import compute_timing, make_plan, op_source, uneven_frames
 
 RISKY = 0.01  # share of unsure pixels above which a new frame is listed for a look; clean motion stays below ~0.007
@@ -39,7 +39,7 @@ class Settings:
     slow: int = 1                  # 1 normal, 2 half speed, 4 quarter speed
     upscale: int = 1               # 1 off, 2 or 4
     upscaler: str = "span"         # span | nomos
-    codec: str = "hevc"            # h264 | hevc | prores
+    codec: str = "hevc"            # a key of media.CODECS
     folder: Path | None = None     # None = next to the original, with a _truecadence suffix
     sensitivity: float = 1.0
     output: Path | None = None     # exact output file (overrides folder / automatic name)
@@ -59,9 +59,15 @@ class Settings:
     deband: bool = False           # smooth the steps in soft gradients (8-bit sources)
     look: Path | None = None       # match colour and exposure to this clip
     loop: bool = False             # the end flows back into the start; the clip gets up to 0.5 s shorter
+    conform: bool = False          # reach a rate close to the source's by playing faster or slower, without new frames
+    # More marks by hand, in source frames
+    cuts: tuple = ()               # a new shot starts here
+    no_cuts: tuple = ()            # a found cut that isn't one
+    repeats: tuple = ()            # repeated frame: replace with a new one
 
     def ratio(self, info):
-        return (self.out_fps / info.fps if self.out_fps else 1.0) * max(1, self.slow)
+        change = self.out_fps / info.fps if self.out_fps else 1.0
+        return (1.0 if self.conform and 1.0001 < change <= 1.05 else change) * max(1, self.slow)
 
     def needed_models(self):
         keys = list(models.NEEDED["interpolate"])
@@ -174,6 +180,10 @@ class Result:
     risky: list = field(default_factory=list)  # (output frame, source position, score, small PPM picture)
     uneven_before: int = 0
     uneven_after: int | None = None            # None = not measured
+    analysis: object = None                    # for another render of the same clip
+    start: float = 0.0                         # seconds into the original where the result starts
+    speed: float = 1.0                         # seconds of the original per second of the result
+    fps: float = 24.0
 
 
 @contextlib.contextmanager
@@ -198,20 +208,21 @@ def keep_awake():
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 
-def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel=lambda: False, markers=None) -> Result:
+def process(path, s: Settings, progress=lambda stage, p: None, log=print, cancel=lambda: False, markers=None, analysis=None) -> Result:
+    """analysis: from an earlier run on the same file, so it isn't done again."""
     with keep_awake():
-        return _process(path, s, progress, log, cancel, markers)
+        return _process(path, s, progress, log, cancel, markers, analysis)
 
 
-def _process(path, s, progress, log, cancel, markers) -> Result:
+def _process(path, s, progress, log, cancel, markers, analysis=None) -> Result:
     """Analyse, plan and render one clip. progress(stage, 0..1) with stage 'analyse' or 'render'.
     markers: path for a JSON list of review markers (output frame numbers), as the macOS app writes them."""
     models.download_all(s.needed_models(), log)
-    info = probe(path)
+    info = analysis.info if analysis else probe(path)
     log(f"{info.path.name}: {info.width}x{info.height} · {info.fps:.3f} fps · {info.color_label}")
     t0 = time.time()
-    a = analyze(info, lambda p: progress("analyse", p), cancel)
-    timing = compute_timing(a, s.sensitivity, s.rebuild, s.keep)
+    a = analysis or analyze(info, lambda p: progress("analyse", p), cancel)
+    timing = compute_timing(a, s.sensitivity, s.rebuild, s.keep, s.cuts, s.no_cuts, s.repeats)
     log(f"  {a.count} frames · {len(timing.cuts)} cuts · {len(timing.duplicates)} repeats · "
         f"{len(timing.retimed)} retimed · {len(timing.glitches)} glitches")
     ops = make_plan(timing, s.ratio(info))
@@ -238,13 +249,14 @@ def _process(path, s, progress, log, cancel, markers) -> Result:
         log(f"  {len(risky)} new frames may ghost (source frames {', '.join(f'{r[1]:.1f}' for r in risky[:12])}"
             f"{' …' if len(risky) > 12 else ''})" + (": real frames used there" if s.safe_risky else ""))
     # The finished file, measured like the source: at its frame step, so the motion per step is the same size.
-    before, after = uneven_frames(timing, s.section), None
+    before, after, enc_fps = uneven_frames(timing, s.section), None, s.out_fps or info.fps
     try:
-        after = uneven_frames(compute_timing(analyze(probe(out), cancel=cancel, every=max(1, round(s.ratio(info)))), s.sensitivity))
+        after = uneven_frames(compute_timing(analyze(probe(out, enc_fps), cancel=cancel, every=max(1, round(s.ratio(info)))), s.sensitivity))
         log(f"  smoothness check: uneven frames {before} before, {after} after")
     except Exception as e:  # the render itself is done: only the count is missing
         log(f"  smoothness check not done: {e}")
-    return Result(out, len(ops), mixes, time.time() - t0, risky, before, after)
+    return Result(out, len(ops), mixes, time.time() - t0, risky, before, after, a,
+                  (first + head) / (s.ratio(info) * info.fps), enc_fps / (info.fps * s.ratio(info)), enc_fps)
 
 
 def thumb(img, width=360):
@@ -370,7 +382,7 @@ def render(info: ClipInfo, a, timing, ops, s: Settings, progress, cancel, first=
         dec.close()
         if not ok:
             w.kill()
-            out.unlink(missing_ok=True)
+            shutil.rmtree(out, ignore_errors=True) if s.codec in SEQUENCES else out.unlink(missing_ok=True)
     progress(1.0)
     return out, risky
 

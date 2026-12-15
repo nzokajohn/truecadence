@@ -6,14 +6,18 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from dataclasses import replace
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from truecadence import models
+from truecadence.analysis_window import AnalysisWindow, counts, no_marks
+from truecadence.analyze import analyze
 from truecadence.media import CODECS, probe
 from truecadence.render import Settings, device, process
+from truecadence.timing import compute_timing
 
 RATES = ["Same as source", "24", "25", "30", "48", "50", "60", "Custom…"]
 UPSCALERS = {"SPAN": "span", "Nomos2": "nomos"}
@@ -65,12 +69,24 @@ class App(tk.Tk):
         f.columnconfigure(1, weight=1)
 
         ttk.Label(f, text="Clips").grid(row=0, column=0, sticky="nw", **pad)
-        self.clips = tk.Listbox(f, height=6, selectmode="extended")
-        self.clips.grid(row=0, column=1, sticky="nsew", **pad)
+        c = ttk.Frame(f)
+        c.grid(row=0, column=1, sticky="nsew", **pad)
+        self.clips = tk.Listbox(c, height=5, selectmode="extended", exportselection=False)
+        self.clips.pack(fill="both", expand=True)
+        self.clips.bind("<<ListboxSelect>>", lambda e: self.show_analysis())
+        self.found = ttk.Label(c, wraplength=370)  # what the analysis found in the clip
+        self.found.pack(anchor="w", pady=(4, 0))
         b = ttk.Frame(f)
         b.grid(row=0, column=2, sticky="n")
         ttk.Button(b, text="Add…", command=self.add).pack(fill="x")
         ttk.Button(b, text="Remove", command=self.remove).pack(fill="x", pady=4)
+        ttk.Button(b, text="Analysis…", command=self.open_analysis).pack(fill="x")
+        self.analyses = {}       # clip -> (file stamp, Analysis), or the error text
+        self.by_hand = {}        # clip -> marks made in the Analysis window
+        self.outputs = {}        # clip -> [(name, Result)] of its tests and renders, for comparing
+        self.timings = {}        # clip -> (what it was worked out from, Timing)
+        self.window = None
+        self.todo, self.now = queue.Queue(), None  # clips waiting for analysis, (the one being read, how far)
 
         ttk.Label(f, text="Frame rate").grid(row=1, column=0, sticky="w", **pad)
         r = ttk.Frame(f)
@@ -83,8 +99,8 @@ class App(tk.Tk):
         self.custom_label = ttk.Label(r, text="fps (1–240)")
         self.rate.bind("<<ComboboxSelected>>", lambda e: self.sync())
 
-        ttk.Label(f, text="Slow motion").grid(row=2, column=0, sticky="w", **pad)
-        self.slow = ttk.Combobox(f, values=["Off", "½ speed", "¼ speed"], state="readonly", width=16)
+        ttk.Label(f, text="Speed change").grid(row=2, column=0, sticky="w", **pad)
+        self.slow = ttk.Combobox(f, values=["Off", "½ speed", "¼ speed", "24 → 25 without new frames"], state="readonly", width=28)
         self.slow.current(0)
         self.slow.grid(row=2, column=1, sticky="w", **pad)
 
@@ -169,7 +185,97 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.close)
         if self.tk.call("tk", "windowingsystem") == "aqua":
             self.createcommand("::tk::mac::Quit", self.close)  # Cmd-Q doesn't go through the window's close button
+        self.analyser = threading.Thread(target=self.analyse, daemon=True)
+        self.analyser.start()
+        self.show_analysis()
         self.after(100, self.pump)
+
+    # Analysis: every clip is read as soon as it is added (waiting while something renders).
+
+    def analyse(self):
+        """Own thread."""
+        while (clip := self.todo.get()) is not None:
+            while self.worker and not self.closing:
+                time.sleep(0.2)
+            if self.closing or clip not in self.by_hand or self.known(clip):  # closed, removed, or done by a render
+                continue
+            try:
+                was = stamp(clip)
+                a = analyze(probe(clip), lambda p: self.events.put(("reading", (clip, p))),
+                            lambda: self.closing or self.worker is not None or clip not in self.by_hand)
+                self.events.put(("analysed", (clip, (was, a))))
+            except Exception as e:
+                if self.closing or clip not in self.by_hand:
+                    continue
+                if self.worker:
+                    self.todo.put(clip)  # a render has started: after it
+                else:
+                    self.events.put(("analysed", (clip, str(e))))
+
+    def current(self):
+        """The clip the analysis shows: the first selected one, else the last one added."""
+        sel = self.clips.curselection()
+        return self.clips.get(sel[0] if sel else "end") or None
+
+    def known(self, clip):
+        got = self.analyses.get(clip)
+        return got[1] if isinstance(got, tuple) and got[0] == stamp(clip) else None
+
+    def progress_text(self, clip):
+        if isinstance(self.analyses.get(clip), str):
+            return f"Can't be analysed: {self.analyses[clip]}"
+        return f"Analysing… {self.now[1]:.0%}" if self.now and self.now[0] == clip else "Waiting to be analysed…"
+
+    def marks(self, clip):
+        return self.by_hand.setdefault(clip, no_marks())
+
+    def hand(self, clip):
+        """Marks as Settings take them."""
+        return {k: tuple(sorted(v)) for k, v in self.by_hand.get(clip, no_marks()).items()}
+
+    def marked(self, clip):
+        self.show_analysis()
+
+    def timing(self, clip):
+        a, hand, sens = self.known(clip), self.hand(clip), SENS[self.sens.current()]
+        key = (id(a), sens, str(hand))
+        if self.timings.get(clip, (None,))[0] != key:
+            self.timings[clip] = (key, compute_timing(a, sens, **hand))
+        return self.timings[clip][1]
+
+    def risky(self, clip):
+        return [r[1] for r in self.results[clip].risky] if clip in self.results else []
+
+    def shown(self, clip):
+        return self.outputs.get(clip, [])
+
+    def open(self, path):
+        open_file(path)
+
+    def show_analysis(self):
+        clip = self.current()
+        if not clip:
+            text = ""
+        elif self.known(clip):
+            text = " · ".join(f"{n} {what}" for n, what, _ in counts(self.timing(clip)))
+            n = sum(len(v) for v in self.hand(clip).values())
+            text += f" · {n} marked by hand" if n else ""
+        else:
+            text = self.progress_text(clip)
+        self.found.config(text=f"{Path(clip).name}: {text}" if clip else "Every clip you add is analysed here.")
+        if self.window and self.window.winfo_exists():
+            self.window.refresh()
+
+    def open_analysis(self):
+        if self.window and self.window.winfo_exists():
+            self.window.lift()
+        else:
+            self.window = AnalysisWindow(self)
+
+    def test_from(self, clip, frame):
+        a = self.known(clip)
+        if a and not self.worker:
+            self.start([clip], frame / a.info.fps)
 
     def build_advanced(self, parent):
         """A panel on the right, closed by default."""
@@ -286,6 +392,7 @@ class App(tk.Tk):
             self.go.config(text="Stopping…", state="disabled")
             self.finish_close(150)
             return
+        self.closing = True
         self.finish_close(0)
 
     def finish_close(self, tries):
@@ -295,6 +402,10 @@ class App(tk.Tk):
             return
         self.prefs["last"] = self.state()
         save_prefs(self.prefs)
+        self.todo.put(None)
+        self.analyser.join(3)
+        if self.window and self.window.winfo_exists():
+            self.window.close()
         self.destroy()
 
     def folder_label_var(self):
@@ -306,6 +417,7 @@ class App(tk.Tk):
     def sync(self):
         if hasattr(self, "prefs"):
             self.refresh_presets()
+            self.show_analysis()  # the sensitivity may have changed
         on = sum(bool(v) for k, v in self.advanced().items() if k != "gauge")
         self.advanced_button.config(text=("▾ " if self.panel.winfo_manager() else "▸ ") + "Advanced" + (f" ({on} on)" if on else ""))
         self.look_name.config(text=Path(self.look.get()).name if self.look.get() else "")
@@ -319,11 +431,21 @@ class App(tk.Tk):
     def add(self):
         for p in filedialog.askopenfilenames(title="Add clips", filetypes=[
                 ("Video", "*.mp4 *.mov *.mkv *.avi *.m4v *.webm *.mxf"), ("All files", "*.*")]):
+            self.add_clip(p)
+
+    def add_clip(self, p):
+        if p not in self.clips.get(0, "end"):
             self.clips.insert("end", p)
+            self.marks(p)
+            self.todo.put(p)
+            self.show_analysis()
 
     def remove(self):
         for i in reversed(self.clips.curselection()):
+            for known in (self.by_hand, self.analyses, self.outputs, self.timings, self.results, self.real):
+                known.pop(self.clips.get(i), None)
             self.clips.delete(i)
+        self.show_analysis()
 
     def install_resolve(self):
         from truecadence.resolve import install
@@ -354,7 +476,7 @@ class App(tk.Tk):
             fps = float(r)
         codec = list(CODECS)[self.codec.current()]
         up = {"Off": 1, "2×": 2, "4×": 4}[self.upscale.get()]
-        return Settings(out_fps=fps, slow=[1, 2, 4][self.slow.current()], upscale=up,
+        return Settings(out_fps=fps, slow=[1, 2, 4, 1][self.slow.current()], conform=self.slow.current() == 3, upscale=up,
                         upscaler=UPSCALERS[self.upscaler.get()], codec=codec,
                         folder=Path(self.folder.get()) if self.folder.get() else None,
                         sensitivity=SENS[self.sens.current()], **self.advanced())
@@ -442,13 +564,14 @@ class App(tk.Tk):
             try:
                 def prog(stage, p, n=n):
                     self.events.put(("bar", (n + (0.15 * p if stage == "analyse" else 0.15 + 0.85 * p)) / len(clips)))
-                one = replace(s, real_frames=tuple(self.real.get(c, ())))
+                one = replace(s, real_frames=tuple(self.real.get(c, ())), **self.hand(c))
                 if test_at is not None:
                     fps = probe(Path(c)).fps
                     one = replace(one, section=(round(test_at * fps), round((test_at + 3) * fps) - 1))
-                r = process(c, one, prog, lambda m: self.events.put(("log", m)), lambda: self.stop)
+                r = process(c, one, prog, lambda m: self.events.put(("log", m)), lambda: self.stop,
+                            analysis=self.known(c))
                 done += 1
-                self.events.put(("test", r) if test_at is not None else ("result", (c, r)))
+                self.events.put(("test" if test_at is not None else "result", (c, r, one)))
             except Exception as e:  # shown to the user; next clip goes on
                 self.events.put(("log", f"{Path(c).name}: {e}"))
             if self.stop:
@@ -462,10 +585,16 @@ class App(tk.Tk):
                 self.bar["value"] = v
             elif kind == "log":
                 self.say(v)
-            elif kind == "result":
-                self.results[v[0]] = v[1]
-            elif kind == "test":
-                open_file(v.output)
+            elif kind == "reading":
+                self.now = v
+                self.show_analysis()
+            elif kind == "analysed":
+                self.now = None
+                if v[0] in self.by_hand:  # still in the list
+                    self.analyses[v[0]] = v[1]
+                self.show_analysis()
+            elif kind in ("result", "test"):
+                self.finished(kind, *v)
             else:
                 self.worker = None
                 self.check.config(state="normal" if any(r.risky for r in self.results.values()) else "disabled")
@@ -476,11 +605,42 @@ class App(tk.Tk):
                 self.bar["value"] = 0
         self.after(100, self.pump)
 
+    def finished(self, kind, clip, r, s):
+        if clip not in self.by_hand:
+            return
+        self.analyses[clip] = (stamp(clip), r.analysis)
+        if kind == "result":
+            self.results[clip] = r
+        mine = self.outputs.setdefault(clip, [])
+        label = {1: "", 2: " · ½ speed", 4: " · ¼ speed"}[s.slow]
+        label = f"{r.fps:.5g} fps{label}" + (f" · {s.upscaler} {s.upscale}×" if s.upscale > 1 else "")
+        n = sum(name.startswith("Test") for name, _ in mine) + 1
+        name = f"Test {n}: {label} · from {r.start:.1f} s" if kind == "test" else f"Render: {label} · {r.output.name}"
+        mine.append((name, r))
+        if kind == "test":  # shown next to the original
+            self.clips.selection_clear(0, "end")
+            self.clips.selection_set(self.clips.get(0, "end").index(clip))
+            self.open_analysis()
+        self.show_analysis()
+        if kind == "test" or self.window and self.window.winfo_exists() and self.window.clip == clip:
+            self.window.choose(name)
+        if kind == "test":
+            self.window.play()
+
     def say(self, m):
         self.log.config(state="normal")
         self.log.insert("end", m + "\n")
         self.log.see("end")
         self.log.config(state="disabled")
+
+
+def stamp(path):
+    """Changes when the file does."""
+    try:
+        s = os.stat(path)
+        return s.st_mtime_ns, s.st_size
+    except OSError:
+        return None
 
 
 def complete(saved):
