@@ -36,6 +36,21 @@ jobs:
           name: Windows-test-pictures
           path: shots
 
+  # The same setup file where Python can't be found: it has to install it.
+  windows-no-python:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: |
+          set "PATH=C:\Windows\System32;C:\Windows\System32\WindowsPowerShell\v1.0;%LOCALAPPDATA%\Microsoft\WindowsApps"
+          call install_windows.bat --no-models
+      - shell: pwsh
+        run: |
+          $cfg = (Get-Content .venv\pyvenv.cfg | Select-String "^home").ToString()
+          $cfg
+          if ($cfg -notmatch "Programs\\Python\\Python312") { throw "not the Python the setup file installed" }
+
   build:
     strategy:
       fail-fast: false

@@ -96,7 +96,8 @@ GPU), fetches FFmpeg if you don't have it, and downloads the models (about 60 MB
 `python fetch.py --no-models` skips the models; they then download on first use.
 
 **On Windows, without typing:** double-click `install_windows.bat` (once, and again after an update), then
-`start_windows.bat` to open the window. In a terminal, use `py fetch.py` if `python` is not found.
+`start_windows.bat` to open the window. If Python is missing, the first one offers to
+install it. In a terminal, use `py fetch.py` if `python` is not found.
 
 ## 2. Run
 
