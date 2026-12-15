@@ -29,6 +29,7 @@ class App(tk.Tk):
         self.minsize(620, 520)
         self.events = queue.Queue()
         self.stop = False
+        self.closing = False
         self.worker = None
 
         pad = dict(padx=10, pady=4)
@@ -128,6 +129,8 @@ class App(tk.Tk):
         self.set_state(start if start is not None else self.prefs["last"])
         self.refresh_presets()
         self.protocol("WM_DELETE_WINDOW", self.close)
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.createcommand("::tk::mac::Quit", self.close)  # Cmd-Q doesn't go through the window's close button
         self.after(100, self.pump)
 
     # Settings: the last ones are remembered; presets are named copies; one preset can be what the window opens with.
@@ -184,6 +187,25 @@ class App(tk.Tk):
         save_prefs(self.prefs)
 
     def close(self):
+        if self.closing:
+            return
+        if self.worker:
+            if not messagebox.askyesno(
+                    "Rendering in progress",
+                    "TrueCadence can't close while a clip is rendering.\n\nTerminate the render and close? The unfinished "
+                    "file is deleted; clips already finished are kept.", icon="warning", default="no", parent=self):
+                return
+            self.stop = self.closing = True
+            self.go.config(text="Stopping…", state="disabled")
+            self.finish_close(150)
+            return
+        self.finish_close(0)
+
+    def finish_close(self, tries):
+        """Wait for the render to stop and delete its unfinished file (15 s at most: a model download can't be stopped)."""
+        if self.worker and self.worker.is_alive() and tries:
+            self.after(100, self.finish_close, tries - 1)
+            return
         self.prefs["last"] = self.state()
         save_prefs(self.prefs)
         self.destroy()

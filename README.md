@@ -150,6 +150,8 @@ remember the last settings and have presets (**Preset**: *Save as…*, *Delete*,
 - **Result**: what will be written, **Output settings…** for format and folder, and **Render this clip**.
 - **Batch** (bottom): every clip you dropped in. **Render selected** renders the clips selected there (⌘-click or
   ⇧-click to select more); **Render all waiting** does every clip.
+- **Closing during a render** asks first, in both windows: keep rendering, or terminate. Terminating deletes the
+  unfinished file and keeps the clips already finished.
 
 <img src="docs/app_settings.png" width="320" align="right" alt="Settings panel with Advanced open">
 
