@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" align="right" alt="TrueCadence logo">
+
 # TrueCadence
 
 Fixes repeated and mistimed frames in video (AI-generated clips, frame-rate conversions, screen recordings),
@@ -6,6 +8,8 @@ Windows (and Linux), on an NVIDIA GPU, an Apple GPU, or the CPU.
 
 **No AI model is included in this repository.** Each model is downloaded from its author's own release the
 first time it is needed, checked against a fixed SHA-256, and kept on your computer. See [NOTICE.md](NOTICE.md).
+
+Vibe coded by [www.nzokajohn.com](https://www.nzokajohn.com)
 
 ![Ping-pong ball: original stutters, TrueCadence is smooth](docs/pingpong.gif)
 

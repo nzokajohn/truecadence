@@ -56,6 +56,18 @@ jobs:
       - name: Zip (macOS)
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent dist/TrueCadence.app TrueCadence-macOS.zip
+      - name: The built Windows app starts and carries its details
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = (Get-Item dist\TrueCadence\TrueCadence.exe).VersionInfo
+          $v | Format-List Comments, CompanyName, ProductName
+          if ($v.Comments -notmatch "nzokajohn") { throw "no credit in the app" }
+          Start-Process dist\TrueCadence\TrueCadence.exe
+          Start-Sleep 40
+          $p = Get-Process TrueCadence | Where-Object MainWindowTitle -eq "TrueCadence"
+          if (-not $p) { throw "no window" }
+          $p | Stop-Process
       - name: Zip (Windows)
         if: runner.os == 'Windows'
         run: Compress-Archive -Path dist/TrueCadence -DestinationPath TrueCadence-Windows.zip

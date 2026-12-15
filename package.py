@@ -15,6 +15,16 @@ ROOT = Path(__file__).resolve().parent
 PY = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 SEP = ";" if os.name == "nt" else ":"
 
+VERSION = """VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0), mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0,
+                    date=(0, 0)),
+  kids=[StringFileInfo([StringTable("040904B0", [
+          StringStruct("CompanyName", "www.nzokajohn.com"), StringStruct("FileDescription", "TrueCadence"),
+          StringStruct("Comments", "Vibe coded by www.nzokajohn.com"), StringStruct("FileVersion", "1.0"),
+          StringStruct("ProductName", "TrueCadence"), StringStruct("ProductVersion", "1.0")])]),
+        VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+"""
+
 
 def main():
     if not PY.exists():
@@ -28,8 +38,13 @@ def main():
             "--add-binary", f"{ff}{SEP}ffmpeg", "--add-binary", f"{fp}{SEP}ffmpeg",
             "--add-data", f"{ROOT / 'LICENSE'}{SEP}.", "--add-data", f"{ROOT / 'NOTICE.md'}{SEP}.",
             "--add-data", f"{ROOT / 'licenses'}{SEP}licenses", "--add-data", f"{ROOT / 'resolve'}{SEP}resolve",
-            "--exclude-module", "static_ffmpeg",
+            "--add-data", f"{ROOT / 'assets'}{SEP}assets", "--exclude-module", "static_ffmpeg",
+            "--icon", str(ROOT / "assets" / ("icon.icns" if sys.platform == "darwin" else "icon.ico")),
             "--osx-bundle-identifier", "org.truecadence.app", str(ROOT / "run_gui.py")]
+    if os.name == "nt":  # shown under Properties > Details of the .exe
+        (ROOT / "build").mkdir(exist_ok=True)
+        (ROOT / "build" / "version.txt").write_text(VERSION)
+        args[3:3] = ["--version-file", str(ROOT / "build" / "version.txt")]
     subprocess.check_call(list(map(str, args)), cwd=ROOT)
     out = ROOT / "dist" / ("TrueCadence.app" if sys.platform == "darwin" else "TrueCadence")
     print(f"\nBuilt {out}")

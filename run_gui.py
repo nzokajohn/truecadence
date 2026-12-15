@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from dataclasses import replace
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -49,6 +50,7 @@ ADVANCED = [
     ("loop", "Seamless loop", None,
      "The end flows back into the start, for loops and backgrounds. The clip gets up to 0.5 s shorter."),
 ]
+ASSETS = Path(__file__).resolve().parent / "assets"  # PyInstaller keeps the same layout
 PREFS = models.models_dir().parent / "truecadence_settings.json"  # last settings, presets, start preset
 TIP = "Each upscaler draws detail its own way: try them on a short piece of your clip and keep the one that suits it."
 
@@ -58,6 +60,13 @@ class App(tk.Tk):
         super().__init__()
         self.title("TrueCadence")
         self.minsize(620, 520)
+        if sys.platform == "win32":  # its own taskbar button and icon, not Python's
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.nzokajohn.truecadence")
+            self.iconbitmap(default=str(ASSETS / "icon.ico"))
+        else:
+            self.icon = tk.PhotoImage(file=ASSETS / "icon.png")
+            self.iconphoto(True, self.icon)
         self.events = queue.Queue()
         self.stop = False
         self.closing = False
@@ -168,6 +177,9 @@ class App(tk.Tk):
         self.log = tk.Text(f, height=8, state="disabled", wrap="word")
         self.log.grid(row=14, column=0, columnspan=3, sticky="nsew", **pad)
         f.rowconfigure(14, weight=1)
+        credit = ttk.Label(f, text="Vibe coded by www.nzokajohn.com", foreground="gray", cursor="hand2")
+        credit.grid(row=15, column=0, columnspan=3, sticky="e", padx=10)
+        credit.bind("<Button-1>", lambda e: webbrowser.open("https://www.nzokajohn.com"))
 
         dev = device().type
         self.say({"cuda": "Using the NVIDIA GPU.", "mps": "Using the Apple GPU.",
@@ -309,7 +321,7 @@ class App(tk.Tk):
         if self.panel.winfo_manager():
             self.panel.grid_forget()
         else:
-            self.panel.grid(row=0, column=3, rowspan=15, sticky="n", padx=(12, 0))
+            self.panel.grid(row=0, column=3, rowspan=16, sticky="n", padx=(12, 0))
         self.sync()
 
     def choose_look(self):
