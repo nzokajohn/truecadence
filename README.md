@@ -11,6 +11,19 @@ first time it is needed, checked against a fixed SHA-256, and kept on your compu
 
 Vibe coded by [www.nzokajohn.com](https://www.nzokajohn.com)
 
+## Download
+
+**Mac (Apple Silicon, macOS 13 or newer):** download `TrueCadence.dmg` from
+[Releases](https://github.com/nzokajohn/truecadence/releases/latest), open it and drag TrueCadence into
+Applications. It is free and not notarized by Apple, so the first time:
+
+1. Double-click TrueCadence. macOS says it cannot be opened: click **Done** (not Move to Bin).
+2. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to TrueCadence.
+   On macOS 14 or older you can instead right-click the app and choose **Open**.
+
+After that it opens normally. **Windows and Linux:** run it from this code (below) or build the app yourself
+([Make an app](#3-make-an-app-optional)).
+
 ![Ping-pong ball: original stutters, TrueCadence is smooth](docs/pingpong.gif)
 
 *Top: a ball hopping across bars, animated at 16 fps and padded to 24 fps by repeating every other frame, plus two
@@ -356,7 +369,8 @@ the command line.
 
 An app is built for the system it is built on. To get both without owning both, use the GitHub workflow in
 `.github/workflows/build.yml`: on GitHub open **Actions → build-apps → Run workflow**, and download the macOS and
-Windows zips from the finished run. The macOS app is not signed: the first time, right-click it and choose **Open**.
+Windows zips from the finished run. The macOS app is not signed: the first time, open it as described under
+[Download](#download).
 
 ## 4. DaVinci Resolve script
 
