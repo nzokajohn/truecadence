@@ -63,6 +63,9 @@ lines. Real output from TrueCadence.*
 
 - **Timing fix**: finds repeated frames inside motion and frames that arrive early or late, and puts every frame
   back on an even clock. Cuts, deliberate freezes, dissolves and real speed changes are left as they are.
+- **Dropped-frame judder**: clips cut from 30 fps to 24 by dropping frames (some AI generators do this) move a bigger
+  step every 4th frame, over and over. TrueCadence finds that rhythm (also while the movement speeds up, slows down
+  or pauses) and evens it out.
 - **Small subjects**: a ball, a cursor or another small thing moving over a still background is followed on its own.
 - **Phone and screen recordings**: clips with a variable frame rate are put on an even clock, and the moments where
   the recording had no new frame are filled with new ones. The sound stays in sync.

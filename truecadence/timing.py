@@ -250,6 +250,23 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=(), cuts=(), no_cuts=(),
                     limit[i] = max(limit[i], finest)
 
         shift = [0.0] * (m + 1)
+        # Dropped-frame cadence (AI clips made at 30 fps and cut down to 24: every 4th step moves about twice as far,
+        # over and over). Each step is a third of a frame off at most, so the per-gap limits above never act on it,
+        # yet it judders all the way through. Where it is found, every real frame is put at its content time
+        # (motion / pace over two whole periods): the long and short steps cancel within each period, so sync never
+        # drifts, and the output frames between become in-betweens.
+        for (lo, hi), p in cadence_regions(motion, gap, in_hold):
+            target = []
+            for q in range(lo, hi + 1):
+                w = [k for k in range(max(0, q - p), min(m - 1, q + p - 1) + 1) if not in_hold[k]]
+                g, mo = sum(gap[k] for k in w), sum(motion[k] for k in w)
+                target.append(motion[q] / (mo / g) - gap[q] if mo > 0 else 0.0)
+            c = even_out(target, 0.01, lo > 0, hi + 1 < m)
+            for q, v in enumerate(c):
+                shift[lo + q] = v
+            for q in range(lo, hi + 1):
+                dev[q] = 0.0  # handled: the run logic below leaves these gaps alone
+            t.retimed += [real[q] for q in range(lo, hi + 2) if abs(shift[q]) > 0.05]
 
         def leaps(i):
             """One long step between normal ones: the frame before it sits early, the one after it late. On a tracked
@@ -398,6 +415,55 @@ def solve_times(slots, eqs, pull=0.02):
     return x
 
 
+def cadence_regions(motion, gap, in_hold):
+    """Stretches where one step in every 3-6 is clearly longer than both its neighbours, at the same place in the
+    cycle every time (a dropped-frame cadence). Each step is compared only with the steps right beside it, so the
+    test holds while the movement speeds up, slows down or stops in between. Returns [((lo, hi), period)]."""
+    m = len(motion)
+
+    def peak(q):  # 1: longer than both neighbours by 35%+; 0: not; None: too little motion, or next to a hold / repeat
+        if not (0 < q < m - 1) or in_hold[q - 1] or in_hold[q] or in_hold[q + 1] or gap[q - 1] != 1 or gap[q] != 1 or gap[q + 1] != 1:
+            return None
+        if motion[q] < 0.1 or (motion[q - 1] + motion[q + 1]) / 2 < 0.04:
+            return None
+        return 1 if motion[q] > 1.35 * max(motion[q - 1], motion[q + 1]) else 0
+    pk = [peak(q) for q in range(m)]
+    period = [0] * m
+    for i in range(m):
+        w = [q for q in range(max(0, i - 12), min(m - 1, i + 12) + 1) if pk[q] is not None]
+        if len(w) < 12:
+            continue
+        best_p, best = 0, 0.0
+        for p in range(3, 7):
+            for phase in range(p):
+                on = [q for q in w if (q - phase) % p == 0]
+                off = [q for q in w if (q - phase) % p != 0]
+                if len(on) < 4:
+                    continue
+                hit = sum(pk[q] for q in on) / len(on)
+                miss = sum(pk[q] for q in off) / max(1, len(off))
+                if hit >= 0.7 and miss <= 0.15 and hit - miss > best:
+                    best_p, best = p, hit - miss
+        period[i] = best_p
+    out, i = [], 0
+    while i < m:
+        if not period[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < m and period[j + 1]:
+            j += 1
+        p = sorted(period[i:j + 1])[(j - i) // 2]
+        a = i
+        for q in range(i, j + 2):  # never across a hold: split there (hold gaps keep their timing)
+            if q == j + 1 or in_hold[q]:
+                if q - a >= 2 * p + 2:
+                    out.append(((a, q - 1), p))
+                a = q + 1
+        i = j + 1
+    return out
+
+
 def even_out(dev, pull, anchor_start, anchor_end):
     """min sum (c[t+1]-c[t]-dev[t])^2 + pull*sum c^2 (+ anchors); tridiagonal, Thomas algorithm."""
     k = len(dev) + 1
@@ -504,6 +570,12 @@ def self_test():
     content = [sum(burst[:k]) for k in range(41)]
     assert max((content[i] - content[i - 1]) / gaps[i - 1] for i in range(1, 41)) < 1.3 * 3
     assert not compute_timing(clip([6.0 if i >= 20 else 3.0 for i in range(40)])).retimed
+    # 30 fps cut to 24 (steps 3,3,3,6 over and over): frames land on their content time, speed even, ends in place.
+    drop = [6.0 if i % 4 == 3 else 3.0 for i in range(60)]
+    tcd = compute_timing(clip(drop))
+    cpos = [sum(drop[:k]) for k in range(61)]
+    cspeed = [(cpos[k] - cpos[k - 1]) / (tcd.times[k] - tcd.times[k - 1]) for k in range(13, 48)]
+    assert max(cspeed) / min(cspeed) < 1.25 and all(abs(tcd.times[k] - k) < 0.8 for k in range(61)), cspeed
     # Hard cut found; dissolve is no cut.
     c = clip([3] * len(r))
     c.diff = [0] + [9] * len(r)
