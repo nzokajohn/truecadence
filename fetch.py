@@ -31,6 +31,17 @@ def torch_index(cuda=False):
     return []
 
 
+def no_window():
+    """What to install when this Python has no tkinter (the app's window needs it), else an empty string."""
+    if subprocess.run([PY, "-c", "import tkinter"], stderr=subprocess.DEVNULL).returncode == 0:
+        return ""
+    v = f"{sys.version_info[0]}.{sys.version_info[1]}"
+    how = {"darwin": f"brew install python-tk@{v}   (with Homebrew's Python)", "win32": "run the Python installer again, "
+           "choose Modify and tick tcl/tk"}.get(sys.platform, "sudo apt install python3-tk   (or your system's package for it)")
+    return (f"This Python has no tkinter, so the app's window cannot open and the app cannot be built. To add it:\n  {how}\n"
+            f"Or delete the .venv folder and set up again with Python from https://www.python.org/downloads/")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-models", action="store_true", help="skip the model download")
@@ -50,6 +61,9 @@ def main():
     if not a.no_models:
         run(PY, "-c", "from truecadence import models; models.download_all(); print('models:', models.models_dir())")
     run(PY, "-m", "truecadence", "--selftest")
+    if no_window():
+        print(f"\nThe command line works:\n  {PY.relative_to(ROOT)} -m truecadence clip.mp4 --fps 50\n\n{no_window()}")
+        return
     print(f"\nDone. Start the app with:\n  {PY.relative_to(ROOT)} run_gui.py\n"
           f"or from the command line:\n  {PY.relative_to(ROOT)} -m truecadence clip.mp4 --fps 50")
 

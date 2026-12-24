@@ -101,20 +101,22 @@ lines. Real output from TrueCadence.*
 ## 1. Set up (once)
 
 Needs [Python 3.10 or newer](https://www.python.org/downloads/) and about 3 GB of disk space.
+On a Mac, Python from that page has all it needs; Homebrew's also needs `brew install python-tk`.
 
 ```
 git clone https://github.com/nzokajohn/truecadence.git
 cd truecadence
-python fetch.py
+python3 fetch.py       # macOS / Linux
+py fetch.py            # Windows
 ```
 
 `fetch.py` makes a private Python environment in `.venv`, installs PyTorch (the NVIDIA build if it sees an NVIDIA
 GPU), fetches FFmpeg if you don't have it, and downloads the models (about 60 MB) into `models/`.
-`python fetch.py --no-models` skips the models; they then download on first use.
+Add `--no-models` to skip the models; they then download on first use.
 
 **On Windows, without typing:** double-click `install_windows.bat` (once, and again after an update), then
 `start_windows.bat` to open the window. If Python is missing, the first one offers to
-install it. In a terminal, use `py fetch.py` if `python` is not found.
+install it.
 
 ## 2. Run
 
@@ -360,9 +362,13 @@ Every ⓘ in the app opens a short explanation of that part.
 ## 3. Make an app (optional)
 
 ```
-python fetch.py --no-models
-.venv/bin/python package.py            # macOS  -> dist/TrueCadence.app
-.venv\Scripts\python package.py        # Windows -> dist\TrueCadence\TrueCadence.exe
+# macOS -> dist/TrueCadence.app
+python3 fetch.py --no-models
+.venv/bin/python package.py
+
+# Windows -> dist\TrueCadence\TrueCadence.exe
+py fetch.py --no-models
+.venv\Scripts\python package.py
 ```
 
 The app bundles Python, PyTorch and FFmpeg, but no model: it downloads them on first use into
@@ -371,8 +377,8 @@ Set `TRUECADENCE_MODELS` to use another folder. The app also works from a termin
 the command line.
 
 An app is built for the system it is built on. To get both without owning both, use the GitHub workflow in
-`.github/workflows/build.yml`: on GitHub open **Actions → build-apps → Run workflow**, and download the macOS and
-Windows zips from the finished run. The macOS app is not signed: the first time, open it as described under
+`.github/workflows/build.yml`: press **Fork** on GitHub, then in your copy open **Actions → build-apps → Run workflow**,
+and download the macOS and Windows zips from the finished run. The macOS app is not signed: the first time, open it as described under
 [Download](#download).
 
 ## 4. DaVinci Resolve script

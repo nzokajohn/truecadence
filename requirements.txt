@@ -2,4 +2,5 @@
 torch>=2.2
 numpy>=1.24
 static-ffmpeg>=2.5
+certifi
 tkinterdnd2>=0.4

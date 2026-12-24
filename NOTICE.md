@@ -19,6 +19,7 @@ user's computer. Their licences apply to that copy:
 | RIFE 4.25/4.26 network layout | `truecadence/rife.py` | laid out to load the Practical-RIFE weights; Practical-RIFE is MIT (`licenses/Practical-RIFE-LICENSE.txt`) |
 | SPAN network (Wan et al., 2024) | `truecadence/sr_archs.py` | re-implemented from the paper — https://github.com/hongyuanyu/SPAN |
 | RealPLKSR + DySample (Lee et al. 2024; Liu et al. 2023) | `truecadence/sr_archs.py` | re-implemented from the papers — https://github.com/dslisleedh/PLKSR · https://github.com/tiny-smart/dysample |
+| certifi (web certificates for the model download) | installed by `fetch.py`, included in a built app | MPL 2.0, unchanged — https://github.com/certifi/python-certifi |
 | Everything else | | MIT (`LICENSE`) |
 
 ## FFmpeg

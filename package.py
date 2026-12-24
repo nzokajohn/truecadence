@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from fetch import no_window
+
 ROOT = Path(__file__).resolve().parent
 PY = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 SEP = ";" if os.name == "nt" else ":"
@@ -29,6 +31,8 @@ VERSION = """VSVersionInfo(
 def main():
     if not PY.exists():
         sys.exit("Run `python fetch.py --no-models` first.")
+    if no_window():
+        sys.exit(no_window())
     subprocess.check_call([PY, "-m", "pip", "install", "pyinstaller"])
     # Always the self-contained static FFmpeg build (a system one, e.g. Homebrew's, needs libraries the app won't have).
     *_, ff, fp = subprocess.check_output(

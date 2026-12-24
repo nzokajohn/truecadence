@@ -10,11 +10,14 @@ import hashlib
 import io
 import os
 import shutil
+import ssl
 import sys
 import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+
+import certifi
 
 
 @dataclass(frozen=True)
@@ -94,7 +97,10 @@ def download(key: str, progress=lambda done, total: None) -> Path:
         return dest
     req = urllib.request.Request(m.url, headers={"User-Agent": "truecadence-model-fetch"})
     buf = io.BytesIO()
-    with urllib.request.urlopen(req, timeout=60) as r:
+    # Python from python.org, and an app built with it, cannot see the Mac's certificates: bring our own as well.
+    tls = ssl.create_default_context()
+    tls.load_verify_locations(certifi.where())
+    with urllib.request.urlopen(req, timeout=60, context=tls) as r:
         total = int(r.headers.get("Content-Length") or 0) or int(m.size_mb * 1e6)
         while chunk := r.read(1 << 20):
             buf.write(chunk)

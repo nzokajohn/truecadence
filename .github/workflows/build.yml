@@ -73,6 +73,15 @@ jobs:
           python-version: "3.12"
       - run: ${{ matrix.fetch }}
       - run: python package.py
+      # As on a new computer: no model yet, so this also covers the download on first use.
+      - name: The built app renders a clip
+        shell: pwsh
+        run: |
+          $app = if ($IsWindows) { "dist\TrueCadence\TrueCadence.exe" } else { "dist/TrueCadence.app/Contents/MacOS/TrueCadence" }
+          $p = Start-Process $app -ArgumentList "docs/pingpong_original.mp4", "--fps", "50", "--section", "0-23", "--out", "rendered" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); throw "still running after 10 minutes" }
+          Get-ChildItem rendered
+          if (-not (Get-ChildItem rendered -Filter *.mp4 | Where-Object Length -gt 10000)) { throw "no render" }
       - name: Zip (macOS)
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent dist/TrueCadence.app TrueCadence-macOS.zip
