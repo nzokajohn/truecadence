@@ -252,15 +252,12 @@ def compute_timing(a, sensitivity=1.0, rebuild=(), keep=(), cuts=(), no_cuts=(),
         shift = [0.0] * (m + 1)
         # Dropped-frame cadence (AI clips made at 30 fps and cut down to 24: every 4th step moves about twice as far,
         # over and over). Each step is a third of a frame off at most, so the per-gap limits above never act on it,
-        # yet it judders all the way through. Where it is found, every real frame is put at its content time
-        # (motion / pace over two whole periods): the long and short steps cancel within each period, so sync never
-        # drifts, and the output frames between become in-betweens.
-        for (lo, hi), p in cadence_regions(motion, gap, in_hold):
-            target = []
-            for q in range(lo, hi + 1):
-                w = [k for k in range(max(0, q - p), min(m - 1, q + p - 1) + 1) if not in_hold[k]]
-                g, mo = sum(gap[k] for k in w), sum(motion[k] for k in w)
-                target.append(motion[q] / (mo / g) - gap[q] if mo > 0 else 0.0)
+        # yet it judders all the way through. Where the rhythm is confirmed, the timing comes from the rhythm itself
+        # (one long step, the rest short), not from each noisy reading: no frame moves by a whole frame or more, real
+        # speed changes are kept, and the steps cancel within each period, so sync never drifts.
+        for lo, hi, p, phase, long in cadence_regions(motion, gap, in_hold):
+            unit = p / (p - 1 + long)
+            target = [0.0 if gap[q] != 1 else (long if q % p == phase else 1) * unit - 1 for q in range(lo, hi + 1)]
             c = even_out(target, 0.01, lo > 0, hi + 1 < m)
             for q, v in enumerate(c):
                 shift[lo + q] = v
@@ -418,22 +415,25 @@ def solve_times(slots, eqs, pull=0.02):
 def cadence_regions(motion, gap, in_hold):
     """Stretches where one step in every 3-6 is clearly longer than both its neighbours, at the same place in the
     cycle every time (a dropped-frame cadence). Each step is compared only with the steps right beside it, so the
-    test holds while the movement speeds up, slows down or stops in between. Returns [((lo, hi), period)]."""
+    test holds while the movement speeds up, slows down or stops in between. Returns [(lo, hi, period, phase, long)]:
+    the long step sits at every gap q with q % period == phase and is `long` short ones (2 = one frame dropped)."""
     m = len(motion)
 
     def peak(q):  # 1: longer than both neighbours by 35%+; 0: not; None: too little motion, or next to a hold / repeat
         if not (0 < q < m - 1) or in_hold[q - 1] or in_hold[q] or in_hold[q + 1] or gap[q - 1] != 1 or gap[q] != 1 or gap[q + 1] != 1:
             return None
-        if motion[q] < 0.1 or (motion[q - 1] + motion[q + 1]) / 2 < 0.04:
+        # Enough motion around here, not in this one step: in slow movement the short steps are the ones to compare with.
+        near = [motion[k] for k in range(max(0, q - 4), min(m - 1, q + 4) + 1) if not in_hold[k]]
+        if sum(near) / len(near) < 0.06:
             return None
         return 1 if motion[q] > 1.35 * max(motion[q - 1], motion[q + 1]) else 0
     pk = [peak(q) for q in range(m)]
-    period = [0] * m
+    found = [(0, 0)] * m
     for i in range(m):
         w = [q for q in range(max(0, i - 12), min(m - 1, i + 12) + 1) if pk[q] is not None]
         if len(w) < 12:
             continue
-        best_p, best = 0, 0.0
+        best = 0.0
         for p in range(3, 7):
             for phase in range(p):
                 on = [q for q in w if (q - phase) % p == 0]
@@ -443,23 +443,42 @@ def cadence_regions(motion, gap, in_hold):
                 hit = sum(pk[q] for q in on) / len(on)
                 miss = sum(pk[q] for q in off) / max(1, len(off))
                 if hit >= 0.7 and miss <= 0.15 and hit - miss > best:
-                    best_p, best = p, hit - miss
-        period[i] = best_p
+                    found[i], best = (p, phase), hit - miss
     out, i = [], 0
     while i < m:
-        if not period[i]:
+        p, phase = found[i]
+        if not p:
             i += 1
             continue
         j = i
-        while j + 1 < m and period[j + 1]:
+        while j + 1 < m and found[j + 1] == (p, phase):
             j += 1
-        p = sorted(period[i:j + 1])[(j - i) // 2]
-        a = i
-        for q in range(i, j + 2):  # never across a hold: split there (hold gaps keep their timing)
-            if q == j + 1 or in_hold[q]:
-                if q - a >= 2 * p + 2:
-                    out.append(((a, q - 1), p))
-                a = q + 1
+
+        def beat(a, b):  # one whole period with its long step in place, no other long step and no hold
+            return a >= 0 and b < m and all(not in_hold[q] and gap[q] == 1 and (pk[q] == 1) == (q % p == phase) for q in range(a, b + 1))
+        # From the first to the last long step really seen, then on for as long as the beat goes on (the window above
+        # cannot see it near the ends of a shot). Never across a hold: hold gaps keep their timing.
+        parts = [[]]
+        for q in range(i, j + 1):
+            if in_hold[q]:
+                parts.append([])
+            else:
+                parts[-1].append(q)
+        for part in parts:
+            start = out[-1][1] + 1 if out else 0  # the stretch before may have run on into this one
+            hits = [q for q in part if q >= start and q % p == phase and pk[q] == 1]
+            if len(hits) < 3:
+                continue
+            lo, hi = hits[0], hits[-1]
+            while lo - p >= start and beat(lo - p, lo - 1):
+                lo -= p
+            while beat(hi + 1, hi + p):
+                hi += p
+            sizes = [2 * motion[q] / max(1e-6, motion[q - 1] + motion[q + 1]) for q in hits]
+            a, b = max(start, lo - p + 1), min(m - 1, hi + p - 1)
+            a = max([q + 1 for q in range(a, lo + 1) if in_hold[q]] or [a])
+            b = min([q - 1 for q in range(hi, b + 1) if in_hold[q]] or [b])
+            out.append((a, b, p, phase, min(2.0, median(sizes))))
         i = j + 1
     return out
 
@@ -576,6 +595,19 @@ def self_test():
     cpos = [sum(drop[:k]) for k in range(61)]
     cspeed = [(cpos[k] - cpos[k - 1]) / (tcd.times[k] - tcd.times[k - 1]) for k in range(13, 48)]
     assert max(cspeed) / min(cspeed) < 1.25 and all(abs(tcd.times[k] - k) < 0.8 for k in range(61)), cspeed
+    # The same rhythm in slow movement, where the short steps are under 0.1 px, is found too.
+    sc = clip([s * 0.027 for s in drop])
+    sc.diff = [0.6 + s * 4 for s in sc.step]
+    ts = compute_timing(sc)
+    sspeed = [(cpos[k] - cpos[k - 1]) / (ts.times[k] - ts.times[k - 1]) for k in range(13, 48)]
+    assert max(sspeed) / min(sspeed) < 1.25, sspeed
+    # One stray huge reading inside the rhythm must not drag the frames around it along.
+    stray = compute_timing(clip([90.0 if i == 30 else v for i, v in enumerate(drop)])).times
+    assert all(abs(stray[k] - k) < 1 for k in range(61)), stray
+    # The beat changes place halfway: two stretches side by side, still in order and within a frame.
+    for at in range(24, 41):
+        tt = compute_timing(clip([6.0 if i % 4 == (3 if i < at else 1) else 3.0 for i in range(72)])).times
+        assert all(abs(tt[k] - k) < 1 and (k == 0 or tt[k] > tt[k - 1]) for k in range(73)), (at, tt)
     # Hard cut found; dissolve is no cut.
     c = clip([3] * len(r))
     c.diff = [0] + [9] * len(r)
