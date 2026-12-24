@@ -278,6 +278,7 @@ class Writer:
             out.mkdir(parents=True)
             args += sequence_args(codec, info, out)
         else:
+            out.parent.mkdir(parents=True, exist_ok=True)  # --out may name a new folder
             args += self.video_args(codec, info, w, h) + info.color_tags + audio
             args += (["-movflags", "+faststart"] if out.suffix == ".mp4" else []) + [str(out)]
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NOWINDOW)
